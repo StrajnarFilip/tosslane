@@ -7,3 +7,7 @@ local.properties
 *.jks
 *.iml
 dist/
+
+**/obj/
+**/bin/
+**/__pycache__/

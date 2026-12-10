@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export DOTNET_CLI_TELEMETRY_OPTOUT=1
+./gradlew -PdesktopOnly :desktop:installDist
+mkdir -p build/windows-cache dist
+cd build/windows-cache
+runtime=OpenJDK25U-jre_x64_windows_hotspot_25.0.3_9.zip
+test -f jre.zip || curl -fsSL "https://github.com/adoptium/temurin25-binaries/releases/download/jdk-25.0.3%2B9/$runtime" -o jre.zip
+echo 'a183e7280220ad5f6fe94ecbf025a5f10fc5797a0b18c600ed8f813c8158c530  jre.zip' | sha256sum -c -
+rtc=webrtc-java-1.0.2-windows-x86_64.jar
+test -f "$rtc" || curl -fsSLO "https://repo.maven.apache.org/maven2/dev/onvoid/webrtc/webrtc-java/1.0.2/$rtc"
+echo "8a8107f184e5ef6ca39e523b6207fbef99a32d5fc296e8befc1a72e8204ad25d  $rtc" | sha256sum -c -
+cd ../..
+python3 -c 'import shutil; shutil.rmtree("build/win-cross",ignore_errors=True)'
+mkdir -p build/win-cross/lib
+unzip -q build/windows-cache/jre.zip -d build/win-cross
+mv build/win-cross/jdk-* build/win-cross/runtime
+for j in desktop/build/install/tosslane/lib/*.jar; do
+  if [[ "$j" != *linux-x86_64.jar && "$j" != *windows-x86_64.jar ]]; then cp "$j" build/win-cross/lib/; fi
+done
+cp build/windows-cache/"$rtc" build/win-cross/lib/
+dotnet publish packaging/windows/native/LaneBridge.csproj -c Release -o build/win-cross/native
+makensis packaging/windows/launcher.nsi
+makensis packaging/windows/installer.nsi

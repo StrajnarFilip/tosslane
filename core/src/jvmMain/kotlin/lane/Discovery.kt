@@ -88,6 +88,7 @@ class Discovery(private val scope: CoroutineScope, val port: Int, val enabled: B
     }
     private fun record(info: ServiceInfo, local: InetAddress) {
         for (a in info.inetAddresses) {
+            if (!onLink(a,local)) continue
             if ((a is Inet6Address) != (local is Inet6Address) || a.isMulticastAddress || a.isAnyLocalAddress) continue
             val host = if (a is Inet6Address && a.isLinkLocalAddress && local is Inet6Address)
                 a.hostAddress!!.substringBefore('%') + "%" + local.scopeId else a.hostAddress!!
@@ -112,4 +113,20 @@ class Discovery(private val scope: CoroutineScope, val port: Int, val enabled: B
         }
     }
     override fun close() { instances.values.forEach { runCatching { it.close() } }; instances.clear() }
+}
+
+// DNS-SD records can be spoofed. Do not dial an advertised address outside
+// the interface network, even if a default route happens to exist.
+fun onLink(remote: InetAddress, local: InetAddress): Boolean {
+    if (remote.address.size != local.address.size) return false
+    if (remote.isLoopbackAddress) return local.isLoopbackAddress
+    val prefix = runCatching { NetworkInterface.getByInetAddress(local)?.interfaceAddresses
+        ?.firstOrNull { it.address == local }?.networkPrefixLength?.toInt() }.getOrNull() ?: return false
+    if (prefix <= 0) return false
+    val a = remote.address
+    val b = local.address
+    return (0 until prefix).all { bit ->
+        val mask = 128 ushr (bit % 8)
+        (a[bit/8].toInt() and mask) == (b[bit/8].toInt() and mask)
+    }
 }

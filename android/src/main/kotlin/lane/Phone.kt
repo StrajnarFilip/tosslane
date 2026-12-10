@@ -54,6 +54,22 @@ class MainActivity : ComponentActivity() {
             phone.note.value = "Save folder changed"
         }
     }
+    val qrImage = registerForActivityResult(OpenDocument()) { uri ->
+        if (uri != null) phone.attempt("Could not read the pairing code. Ask for a new image.") {
+            val options = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            contentResolver.openInputStream(uri)?.use { android.graphics.BitmapFactory.decodeStream(it,null,options) }
+            require(options.outWidth.toLong()*options.outHeight in 1L..16000000L)
+            while (maxOf(options.outWidth,options.outHeight)/options.inSampleSize.coerceAtLeast(1) > 1600)
+                options.inSampleSize = options.inSampleSize.coerceAtLeast(1) * 2
+            options.inJustDecodeBounds = false
+            val image = checkNotNull(contentResolver.openInputStream(uri)?.use { android.graphics.BitmapFactory.decodeStream(it,null,options) })
+            val pixels = IntArray(image.width * image.height)
+            image.getPixels(pixels,0,image.width,0,0,image.width,image.height)
+            val source = com.google.zxing.RGBLuminanceSource(image.width,image.height,pixels)
+            val bitmap = com.google.zxing.BinaryBitmap(com.google.zxing.common.HybridBinarizer(source))
+            phone.picked(decodeTicket(com.google.zxing.qrcode.QRCodeReader().decode(bitmap).text))
+        }
+    }
     val scanner = registerForActivityResult(ScanContract()) { r -> r.contents?.let { text ->
         phone.attempt("Invalid or expired code. Show a new QR code.") { phone.picked(decodeTicket(text)) }
     } }
@@ -109,7 +125,15 @@ class Phone(val app: PhoneApp, engine: Engine) : Surface(engine) {
     init {
         engine.onAccepted = { if (!it.clip) saves.pin(it.id) }
         engine.onCommit = { j, files -> saves.publish(j.id, files.map(::File)) }
+        engine.onPublished = { files ->
+            files.map(::File).filter { it.parentFile == engine.defaultFolder }.forEach(::eraseTree)
+        }
         engine.dial = links::dial
+        engine.ice = PhoneIce(app)
+        engine.scope.launch {
+            engine.status.map { it.id.takeIf { id -> it.phase == Phase.PAUSED && idPattern.matches(id) } }
+                .distinctUntilChanged().collect { app.pausedNotification(it) }
+        }
         val lock = app.getSystemService(WifiManager::class.java)?.createMulticastLock("TossLane")
         engine.scope.launch {
             combine(foreground, engine.status, engine.settings) { front, status, prefs ->
@@ -125,7 +149,7 @@ class Phone(val app: PhoneApp, engine: Engine) : Surface(engine) {
         }
         engine.scope.launch {
             engine.status.collect {
-                if (it.phase in listOf(Phase.COMPLETE, Phase.CANCELLED)) {
+                if (it.phase in listOf(Phase.COMPLETE, Phase.CANCELLED, Phase.FAILED)) {
                     ticket.value = null
                     links.leave()
                 }
@@ -136,7 +160,7 @@ class Phone(val app: PhoneApp, engine: Engine) : Surface(engine) {
         val list = buildList {
             if (SDK_INT >= 37) add(ACCESS_LOCAL_NETWORK)
             if (SDK_INT >= 33) { add(POST_NOTIFICATIONS); add(NEARBY_WIFI_DEVICES) }
-            else add(ACCESS_FINE_LOCATION)
+            else { add(ACCESS_COARSE_LOCATION); add(ACCESS_FINE_LOCATION) }
             if (SDK_INT >= 31) { add(BLUETOOTH_SCAN); add(BLUETOOTH_ADVERTISE); add(BLUETOOTH_CONNECT) }
         }.filter { app.checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
         if (list.isNotEmpty()) activity?.permissions?.launch(list.toTypedArray()) else links.restart()
@@ -145,6 +169,7 @@ class Phone(val app: PhoneApp, engine: Engine) : Surface(engine) {
         if (directory) activity?.folder?.launch(null) else activity?.files?.launch(arrayOf("*/*"))
     }
     override fun chooseDestination() { activity?.destination?.launch(null) }
+    override fun qrImage() { activity?.qrImage?.launch(arrayOf("image/*")) }
     override fun scan() { activity?.scanner?.launch(ScanOptions().setDesiredBarcodeFormats(ScanOptions.QR_CODE)
         .setBeepEnabled(false).setOrientationLocked(false).setPrompt("Scan the other device’s TossLane code")) }
     override fun showCode() { ticket.value = links.ticket() }
@@ -152,13 +177,14 @@ class Phone(val app: PhoneApp, engine: Engine) : Surface(engine) {
         consent.value = "Create a private Wi-Fi network for this transfer? This may disconnect your current Wi-Fi. Scan the new code on the other device." to { links.host() }
     }
     override fun picked(t: Ticket) {
-        if (selection.value == null) { note.value = "Select something to send first, then scan again."; page.value = "Send"; return }
+        if (selection.value == null && t.wifi.isEmpty()) { note.value = "Select something to send first, then scan again."; page.value = "Send"; return }
         if (t.wifi.isNotEmpty()) consent.value = "Temporarily join the other device’s Wi-Fi? This may interrupt your current connection." to { links.join(t) }
         else links.handoff(t)
     }
     fun share(intent: Intent?) {
         if (intent?.action !in listOf(Intent.ACTION_SEND, Intent.ACTION_SEND_MULTIPLE)) return
         intent ?: return
+        recipient.value = null
         attempt("This selection cannot be read. Choose the files in TossLane.") {
             val streams = if (intent.action == Intent.ACTION_SEND_MULTIPLE)
                 intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM).orEmpty()

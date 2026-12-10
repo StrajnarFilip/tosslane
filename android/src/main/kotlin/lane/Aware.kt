@@ -15,6 +15,7 @@ import javax.crypto.KeyAgreement
 // Wi-Fi Aware service-specific info contains only the rotating discovery ID.
 // The NDP passphrase is derived from ephemeral public keys. Peer authentication
 // is still performed inside TossLane, exactly as on a shared LAN.
+@androidx.annotation.RequiresApi(29)
 class Aware(val phone: Phone) : Closeable {
     private val e = phone.engine
     private val cm = phone.app.getSystemService(ConnectivityManager::class.java)

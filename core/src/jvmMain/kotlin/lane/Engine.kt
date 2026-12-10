@@ -4,6 +4,8 @@ import java.io.*
 import java.net.*
 import java.util.BitSet
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.serialization.encodeToString
@@ -18,9 +20,7 @@ data class Payload(val files: List<File>, val kind: Content = Content.FILES, val
 class Stopped(val cancel: Boolean) : IOException()
 class WrongPeer : IOException()
 class BadPassword : IOException()
-private const val PAUSE = -1
-private const val CANCEL = -2
-private const val FINISH = -3
+
 
 class Engine(val store: Store, val defaultFolder: File, port: Int = 0, discover: Boolean = true,
              bind: InetAddress? = null) : Closeable {
@@ -30,22 +30,33 @@ class Engine(val store: Store, val defaultFolder: File, port: Int = 0, discover:
     val settings = MutableStateFlow(store.settings())
     val status = MutableStateFlow(Status())
     val offer = MutableStateFlow<Offer?>(null)
+    val plainActive = MutableStateFlow(false)
     val incoming = MutableStateFlow<Payload?>(null)
     val pending = MutableStateFlow(store.jobs())
     val history = MutableStateFlow(store.history())
     val alias get() = aliasOf(discovery.id.value)
     val folder get() = settings.value.destination.ifEmpty { defaultFolder.path }
+    var ice: Ice? = null
     var dial: (Candidate) -> Pipe = ::dialTcp
+    internal var onDurable: (Int, Pipe) -> Unit = { _, _ -> }
+    internal var onFinal: (Pipe) -> Unit = {}
     var onAccepted: (JobData) -> Unit = {}
     var onCommit: (JobData, List<String>) -> String = { _, files -> files.first() }
     var onSendComplete: (JobData) -> Unit = {}
+    var onPublished: (List<String>) -> Unit = {}
     private val busy = AtomicBoolean()
     @Volatile private var stop = 0
     @Volatile var open = true
     @Volatile private var active: Pipe? = null
+    @Volatile private var migration: CompletableFuture<Pipe>? = null
+    internal var switchPolicy: (Estimate, Estimate, Long, Long) -> Boolean = ::upgrade
     private var started = 0L
     private var initial = 0L
+    private var lastProbe = 0L
+    private val iceFailed = mutableSetOf<String>()
     private val speeds = mutableMapOf<Candidate, Long>()
+    private val failures = mutableMapOf<Candidate, Int>()
+
     init {
         discovery.run()
         scope.launch {
@@ -58,7 +69,8 @@ class Engine(val store: Store, val defaultFolder: File, port: Int = 0, discover:
         scope.launch {
             while (isActive) {
                 val sock = try { server.accept() } catch (_: SocketException) { break }
-                accept(Tcp(sock))
+                val incoming = Tcp(sock)
+                if (migration?.complete(incoming) != true) accept(incoming)
             }
         }
     }
@@ -75,10 +87,17 @@ class Engine(val store: Store, val defaultFolder: File, port: Int = 0, discover:
     fun clearHistory() { store.clear(); history.value = emptyList() }
     private fun refresh() { pending.value = store.jobs(); history.value = store.history() }
     private fun checkStop() { if (stop != 0) throw Stopped(stop == CANCEL) }
+    private fun routeLabel(link: Link) = when (link) {
+        Link.RELAY -> " • Internet relay"
+        Link.ICE -> " • Direct WebRTC"
+        else -> ""
+    }
     private fun progress(j: JobData, cursor: Cursor, link: Link) {
         val elapsed = (now() - started).coerceAtLeast(1)
         val rate = (cursor.done - initial) * 1000 / elapsed
-        status.value = Status(Phase.TRANSFERRING, if (j.sending) "Sending to " + j.alias else "Receiving from " + j.alias,
+        val label = (if (j.sending) "Sending to " else "Receiving from ") + j.alias +
+            if (j.plain) " • Unencrypted file bytes" else routeLabel(link)
+        status.value = Status(Phase.TRANSFERRING, label,
             cursor.done, j.manifest.bytes, rate, j.id, link)
     }
     private fun runLocked(pipe: Pipe? = null, block: () -> Unit): Job? {
@@ -94,7 +113,7 @@ class Engine(val store: Store, val defaultFolder: File, port: Int = 0, discover:
                 if (stopped != null || stop != 0) {
                     val cancel = stopped?.cancel == true || stop == CANCEL
                     if (saved != null) {
-                        if (cancel) discard(saved) else store.save(saved.copy(paused = true))
+                        if (cancel) discard(saved) else store.save(saved.copy(paused = saved.paused || stop == PAUSE))
                     }
                     status.value = Status(if (cancel) Phase.CANCELLED else Phase.PAUSED,
                         if (cancel) "Cancelled" else "Paused • Resume when ready", id = id)
@@ -107,23 +126,32 @@ class Engine(val store: Store, val defaultFolder: File, port: Int = 0, discover:
                         is WrongPeer -> "Device changed. Reconnect to the original device."
                         else -> "Connection interrupted. Bring devices close and resume."
                     }
-                    if (saved != null && !saved.authorized && (e is Declined || e is BadPassword)) discard(saved)
+                    if (saved != null && !saved.authorized && (e is BadPassword ||
+                        (e is Declined && !saved.needsTicket))) discard(saved)
                     status.value = Status(Phase.FAILED, message, id = id)
                 }
             } finally {
                 offer.value = null
                 runCatching { pipe?.close() }
                 active = null
-                refresh()
-                busy.set(false)
+                plainActive.value = false
+                try { refresh() } finally { busy.set(false) }
             }
         }
     }
-    fun pause() { stop = PAUSE; offer.value?.reply?.complete(Approval(false)) }
+    private fun signal(code: Int) {
+        stop = code
+        offer.value?.reply?.complete(Approval(false))
+        val pipe = active ?: return
+        scope.launch {
+            delay(3000)
+            if (active === pipe && stop == code) runCatching { pipe.close() }
+        }
+    }
+    fun pause() = signal(PAUSE)
     fun cancel(id: String = status.value.id) {
         if (busy.get() && id == status.value.id) {
-            stop = CANCEL
-            offer.value?.reply?.complete(Approval(false))
+            signal(CANCEL)
         } else if (idPattern.matches(id)) runLocked {
             val j = store.job(id) ?: return@runLocked
             if (j.sending && j.authorized) runCatching { transmit(j, "", "", true) }
@@ -132,19 +160,21 @@ class Engine(val store: Store, val defaultFolder: File, port: Int = 0, discover:
         }
     }
     private fun discard(j: JobData) {
-        if (!j.sending) eraseTree(j.stage())
+        if (!j.sending && File(j.destination).noLink().isDirectory) eraseTree(j.stage())
         if (j.sending && j.clip) j.sourceRoots().map(::File).filter { it.parentFile?.parentFile == File(store.home, "outbox") }.forEach(::eraseTree)
         store.remove(j)
     }
     fun send(payload: Payload, peer: Peer, password: String = "", plain: Boolean = false): Job? = runLocked {
         require(!plain || allowPlain(true, settings.value.allowClear, password.isNotEmpty(), Link.IP))
+        plainActive.value = plain
         status.value = Status(Phase.PREPARING, "Preparing files")
         val (m, files) = prepare(payload.files, payload.kind) { done, total ->
             checkStop()
             status.value = Status(Phase.PREPARING, "Checking files", done, total)
         }
-        require(peer.routes.none { it.link == Link.NFC } || m.bytes <= NFC_LIMIT)
-        val j = JobData(m, token(), peer.alias, peer.id, files, peer.routes, password = password.isNotEmpty(), plain = plain)
+        require(peer.routes.none { it.link == Link.NFC } || nfcAllowed(m.bytes))
+        checkStop()
+        val j = JobData(m, token(), peer.alias, peer.id, files, peer.routes, needsTicket = peer.bootstrap.isNotEmpty(), password = password.isNotEmpty(), plain = plain)
         store.save(j)
         transmit(j, peer.bootstrap, password)
     }
@@ -155,6 +185,7 @@ class Engine(val store: Store, val defaultFolder: File, port: Int = 0, discover:
             status.value = Status(Phase.IDLE, "Ready • Resume on the sending device", id = id)
         } else {
             status.value = Status(Phase.PREPARING, "Rechecking files", total = j.manifest.bytes, id = id)
+            if (!j.authorized && j.needsTicket) throw Declined("Pairing expired. Start again with a new code or tap.")
             verifySources(j) { checkStop(); status.value = status.value.copy(done = it) }
             transmit(j, "", password)
         }
@@ -162,11 +193,13 @@ class Engine(val store: Store, val defaultFolder: File, port: Int = 0, discover:
     private fun routes(j: JobData): List<Estimate> {
         val nearby = discovery.peers.value.filter { it.id == j.peer || j.authorized }.flatMap { it.routes }
         return ranked((j.routes + nearby).distinct().map {
-            val speed = when (it.link) { Link.RFCOMM -> 100000L; Link.BLE -> 12000L; else -> 20000000L }
-            Estimate(it, if (it.link == Link.IP) 100 else 1000, speeds[it] ?: speed)
+            val speed = when (it.link) { Link.RFCOMM -> 100000L; Link.BLE -> 18000L; else -> 20000000L }
+            val setup = when (it.link) { Link.DIRECT -> 5500L; Link.RFCOMM -> 1800L; Link.BLE -> 550L; else -> 100L }
+            Estimate(it,setup,speeds[it]?.coerceAtLeast(1) ?: speed,1.0 / (1 + (failures[it] ?: 0)))
         }, j.manifest.bytes, settings.value)
     }
     private fun transmit(first: JobData, key: String, password: String, cancel: Boolean = false) {
+        plainActive.value = first.plain
         var attempt = 0
         var last: Exception = WrongPeer()
         while (true) {
@@ -178,19 +211,25 @@ class Engine(val store: Store, val defaultFolder: File, port: Int = 0, discover:
             for (estimate in candidates) {
                 val saved = store.job(first.id) ?: return
                 try {
-                    dial(estimate.route).use { pipe ->
+                    val pipe = try { dial(estimate.route) } catch (ex: SecurityException) {
+                        last = IOException(ex)
+                        continue
+                    }
+                    pipe.use {
                         active = pipe
                         val c = Channel(pipe, false, if (saved.authorized) "" else key)
                         outgoing(c, saved, password, estimate, cancel)
                     }
+                    failures.remove(estimate.route)
                     return
                 } catch (e: IOException) {
                     if (e is Stopped || e is Declined || e is Changed || e is BadPassword) throw e
+                    failures[estimate.route] = ((failures[estimate.route] ?: 0) + 1).coerceAtMost(10)
                     last = e
                     checkStop()
                 } finally { active = null }
             }
-            if (cancel || ++attempt > 5 || (!j.authorized && key.isNotEmpty())) throw last
+            if (cancel || ++attempt > 5 || (store.job(first.id)?.authorized != true && key.isNotEmpty())) throw last
             status.value = Status(Phase.RETRYING, "Reconnecting • Keeping verified progress", id = j.id)
             repeat((backoff(attempt) / 100).toInt()) { checkStop(); Thread.sleep(100) }
         }
@@ -201,7 +240,12 @@ class Engine(val store: Store, val defaultFolder: File, port: Int = 0, discover:
         require(hello.version == VERSION && hello.maxChunk >= CHUNK && hello.features.contains("sha256"))
         if (!j.authorized && j.peer.isNotEmpty() && hello.id != j.peer) throw WrongPeer()
         require(idPattern.matches(hello.id) && hello.alias == aliasOf(hello.id))
-        val pair = settings.value.pairs.find { p -> hello.proofs.any { matches(it, proof(p.secret, "hello/" + c.binding)) } }
+        require(hello.proofs.size <= 64 && (!j.password || "jpake" in hello.features) &&
+            (!j.plain || "plain" in hello.features) && (!j.authorized || "resume" in hello.features))
+        val pair = settings.value.pairs.find { p ->
+            val expected = proof(p.secret, "hello/" + c.binding)
+            hello.proofs.any { matches(it, expected) }
+        }
         val auth = if (j.authorized) j.secret else pair?.secret
         val tag = auth?.let { proof(it, "send/" + c.binding + j.id + cancel) }.orEmpty()
         c.send(Request(j.id, alias, tag, j.authorized, j.password, j.plain, cancel))
@@ -226,6 +270,8 @@ class Engine(val store: Store, val defaultFolder: File, port: Int = 0, discover:
             }
             c.send(j.manifest, minOf(MAX_MANIFEST, hello.maxOffer))
             d = c.receive(2 * CHUNK)
+            if (d.action == "inbox") throw Declined("Recipient still has a clipboard item to review.")
+            if (d.action == "space") throw Declined("Receiver is out of space. Choose another folder and try again.")
             if (d.action != if (j.plain) "accept-clear" else "accept") throw Declined("Offer declined")
             require(!j.plain || allowPlain(true, settings.value.allowClear, j.password, c.pipe.link))
             if (d.pair.isNotEmpty()) remember(hello.alias, d.pair)
@@ -235,14 +281,52 @@ class Engine(val store: Store, val defaultFolder: File, port: Int = 0, discover:
             d = c.receive(2 * CHUNK)
         }
         if (d.action != "ready") throw Declined("Receiver unavailable. Check free space and resume.")
+        val settings = settings.value
+        val policy = settings.internet
+        val slow = c.pipe.link in listOf(Link.BLE, Link.RFCOMM) && j.manifest.bytes > 3L * CHUNK
+        val mode = when {
+            j.plain || j.id in iceFailed || ice?.permitted(policy) != true -> "local"
+            settings.preferred == Link.RELAY && d.relay && policy.valid(true) -> "turn"
+            (settings.preferred == Link.ICE || slow) && d.ice && policy.valid(false) -> "ice"
+            else -> "local"
+        }
+        c.send(mode)
+        dataChannel(c, j, mode, true) { actual -> sendBytes(actual,j,d,estimate) }
+    }
+    private fun dataChannel(control: Channel, j: JobData, mode: String, caller: Boolean, run: (Channel) -> Unit) {
+        if (mode == "local") return run(control)
+        require(!j.plain && mode in setOf("ice","turn"))
+        val relay = mode == "turn"
+        val policy = settings.value.internet
+        require(ice?.permitted(policy) == true && policy.valid(relay))
+        val key = proof(j.secret, "upgrade/" + control.binding + j.id)
+        status.value = Status(Phase.CONNECTING, if (relay) "Connecting via relay" else "Connecting directly", id = j.id)
+        try {
+            val data = checkNotNull(ice).connect(control,caller,policy,relay)
+            data.use {
+                val session = Channel(it,!caller,key) { key }
+                require(session.tapped)
+                run(session)
+            }
+        } catch (ex: Exception) {
+            if (ex is Stopped || ex is Changed) throw ex
+            iceFailed.add(j.id)
+            throw IOException(ex)
+        } catch (_: LinkageError) {
+            iceFailed.add(j.id)
+            throw IOException("WebRTC unavailable")
+        }
+    }
+    private fun sendBytes(c: Channel, j: JobData, d: Decision, estimate: Estimate) {
         val cursor = Cursor(j.manifest, d.verified.toSet())
         val bits = BitSet().apply { cursor.ranges.forEach { set(it) } }
         started = now()
         initial = cursor.done
         progress(j, cursor, c.pipe.link)
-        var n = 0
-        for ((index, entry) in j.manifest.items.withIndex()) for (i in entry.chunks.indices) {
-            val global = n++
+        for ((global,chunk) in cursor.layout.withIndex()) {
+            val index = chunk.file
+            val entry = j.manifest.items[index]
+            val i = chunk.index
             if (global in cursor.ranges) continue
             if (stop != 0) { c.output.writeInt(stop); c.output.flush(); checkStop() }
             val bytes = readChunk(File(j.sources[index]), entry, i)
@@ -255,15 +339,23 @@ class Engine(val store: Store, val defaultFolder: File, port: Int = 0, discover:
             store.ranges(j.id, bits)
             progress(j, cursor, c.pipe.link)
             speeds[estimate.route] = status.value.rate
-            if (c.pipe.link in listOf(Link.BLE, Link.RFCOMM)) {
+            if (c.pipe.link in listOf(Link.BLE, Link.RFCOMM) && now() - lastProbe > 15000) {
                 val next = routes(j).firstOrNull { it.route.link == Link.IP }
-                if (next != null && upgrade(estimate.copy(bytesPerSecond = status.value.rate), next,
+                if (next != null && settings.value.preferred == null && switchPolicy(estimate.copy(bytesPerSecond = status.value.rate), next,
                         j.manifest.bytes - cursor.done, now() - started)) {
-                    dial(next.route).close()
-                    throw IOException("Upgrade")
+                    lastProbe = now()
+                    val replacement = migrate(c,j,next.route)
+                    if (replacement != null) {
+                        replacement.pipe.use {
+                            active = it
+                            sendBytes(replacement,j,Decision("ready",verified=cursor.ranges.toList()),next)
+                        }
+                        return
+                    }
                 }
             }
         }
+        cursor.control(if (stop == 0) FINISH else stop)
         c.output.writeInt(if (stop == 0) FINISH else stop)
         c.output.flush()
         checkStop()
@@ -271,10 +363,37 @@ class Engine(val store: Store, val defaultFolder: File, port: Int = 0, discover:
         val done = c.input.readInt()
         if (done == PAUSE || done == CANCEL) throw Stopped(done == CANCEL)
         require(done == FINISH)
+        cursor.committed()
+        if (c.pipe is DataPipe) runCatching { c.send("received") }
         complete(j)
+    }
+    // Keep the old control channel open until both sides have authenticated
+    // the new route. An unreachable or impersonated endpoint cannot force a switch.
+    private fun migrate(old: Channel, j: JobData, target: Candidate?): Channel? {
+        val key = proof(j.secret,"migrate/" + old.binding + j.id)
+        val listener = if (target == null) CompletableFuture<Pipe>().also { migration = it } else null
+        var fresh: Pipe? = null
+        try {
+            old.output.writeInt(MIGRATE)
+            old.output.flush()
+            if (target != null) require(old.input.readInt() == MIGRATE)
+            val replacement = try {
+                fresh = if (target == null) listener!!.get(6,TimeUnit.SECONDS) else dial(target)
+                Channel(fresh, target == null,key) { key }.also { require(it.tapped) }
+            } catch (_: Exception) { null }
+            old.send(replacement != null)
+            val agreed = old.receive<Boolean>(16)
+            if (!agreed || replacement == null) return null
+            fresh = null
+            return replacement
+        } finally {
+            migration = null
+            fresh?.close()
+        }
     }
     private fun complete(j: JobData) {
         store.finish(j, j.sourceRoots())
+        if (j.clip) j.sourceRoots().map(::File).filter { it.parentFile?.parentFile == File(store.home, "outbox") }.forEach(::eraseTree)
         onSendComplete(j)
         status.value = Status(Phase.COMPLETE, "Verified by " + j.alias, j.manifest.bytes, j.manifest.bytes, id = j.id)
     }
@@ -296,7 +415,8 @@ class Engine(val store: Store, val defaultFolder: File, port: Int = 0, discover:
                 c.send(Decision("complete", proof(receipt.key, c.binding)))
                 return@runLocked
             }
-            if (old == null || old.sending || !old.authorized || !valid(old.secret)) throw WrongPeer()
+            if (old == null || old.sending || !old.authorized || !valid(old.secret) ||
+                old.plain != req.plain || old.password != req.password) throw WrongPeer()
             val key = proof(old.secret, "receive/" + c.binding)
             status.value = Status(Phase.CONNECTING, "Restoring transfer", id = old.id)
             if (req.cancel) { discard(old); c.send(Decision("cancel", key)); status.value = Status(Phase.CANCELLED); return@runLocked }
@@ -320,7 +440,10 @@ class Engine(val store: Store, val defaultFolder: File, port: Int = 0, discover:
             }
             val m = c.receive<Manifest>(MAX_MANIFEST).validate(::normalize)
             require(m.id == req.id)
-            require(pipe.link != Link.NFC || m.bytes <= NFC_LIMIT)
+            if (m.kind != Content.FILES && incoming.value != null) {
+                c.send(Decision("inbox")); throw Declined("Copy or save the previous clipboard first.")
+            }
+            require(pipe.link != Link.NFC || nfcAllowed(m.bytes))
             if (!s.automatic(pair, m, req.password, req.plain)) {
                 answer = ask(Offer(sender, m, pair != null, false, req.plain, c.tapped, s.until <= now(), folder))
                 if (!answer.accept || (req.plain && !answer.plain)) {
@@ -350,42 +473,72 @@ class Engine(val store: Store, val defaultFolder: File, port: Int = 0, discover:
     }
     private fun receive(c: Channel, j: JobData, key: String) {
         require(!j.plain || allowPlain(true, settings.value.allowClear, j.password, c.pipe.link))
+        plainActive.value = j.plain
         val sink = Sink(store, j)
         val cursor = sink.reconcile(::checkStop)
         val bits = BitSet().apply { cursor.ranges.forEach { set(it) } }
-        c.send(Decision("ready", key, cursor.ranges.toList()), 2 * CHUNK)
+        val p = settings.value.internet
+        val canUse = !j.plain && ice?.permitted(p) == true
+        c.send(Decision("ready", key, cursor.ranges.toList(), canUse && p.valid(false), canUse && p.valid(true)), 2 * CHUNK)
+        val mode = c.receive<String>(32)
+        dataChannel(c,j,mode,false) { actual -> receiveBytes(actual,j,sink,cursor,bits) }
+    }
+    private fun receiveBytes(c: Channel, j: JobData, sink: Sink, cursor: Cursor, bits: BitSet) {
         started = now()
         initial = cursor.done
         progress(j, cursor, c.pipe.link)
-        val layout = j.manifest.items.flatMap { e -> e.chunks.indices.map { e to it } }
+
         while (true) {
             val n = c.input.readInt()
+            if (n < 0) cursor.control(n)
             if (n == CANCEL || n == PAUSE) throw Stopped(n == CANCEL)
             if (n == FINISH) break
-            require(n in layout.indices)
-            val (e, i) = layout[n]
+            if (n == MIGRATE) {
+                require(c.pipe.link in listOf(Link.BLE,Link.RFCOMM))
+                val replacement = migrate(c,j,null) ?: continue
+                replacement.pipe.use {
+                    active = it
+                    receiveBytes(replacement,j,sink,cursor,bits)
+                }
+                return
+            }
+            require(n in cursor.layout.indices)
+            val chunk = cursor.layout[n]
+            val e = j.manifest.items[chunk.file]
+            val i = chunk.index
             val data = c.readData(e.length(i), j.plain)
             if (n !in cursor.ranges) {
                 sink.put(e, i, data)
                 cursor.ack(n, data.size)
                 bits.set(n)
                 store.ranges(j.id, bits)
+                onDurable(n, c.pipe)
             } else require(data.hash() == e.chunks[i])
             c.output.writeInt(if (stop == 0) n else stop)
             c.output.flush()
             checkStop()
             progress(j, cursor, c.pipe.link)
         }
-        require(cursor.ranges.size == layout.size)
+        check(cursor.state == StreamState.VERIFYING)
         status.value = status.value.copy(phase = Phase.VERIFYING, message = "Verifying files")
         val files = sink.commit(::checkStop)
         val where = if (j.clip) {
+            if (j.manifest.kind == Content.HTML) {
+                val html = File(files.single())
+                durable(html, cleanHtml(html.readText()).toByteArray())
+            }
             incoming.value = Payload(files.map(::File), j.manifest.kind)
             "Ready to copy or save"
         } else "Saved to " + onCommit(sink.job, files)
         store.finish(sink.job, files)
+        cursor.committed()
+        if (!j.clip) runCatching { onPublished(files) }
+        onFinal(c.pipe)
         status.value = Status(Phase.COMPLETE, where, cursor.done, j.manifest.bytes, id = j.id)
-        runCatching { c.output.writeInt(FINISH); c.output.flush() }
+        runCatching {
+            c.output.writeInt(FINISH); c.output.flush()
+            if (c.pipe is DataPipe) { c.pipe.timeout(3000); c.receive<String>(64) }
+        }
     }
 
     override fun close() {

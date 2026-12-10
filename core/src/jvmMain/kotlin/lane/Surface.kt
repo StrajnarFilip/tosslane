@@ -31,6 +31,7 @@ abstract class Surface(val engine: Engine) {
     val selection = MutableStateFlow<Payload?>(null)
     val note = MutableStateFlow("")
     val ticket = MutableStateFlow<Ticket?>(null)
+    val recipient = MutableStateFlow<Peer?>(null)
     val password = MutableStateFlow("")
     val clear = MutableStateFlow(false)
     val page = MutableStateFlow("home")
@@ -46,6 +47,7 @@ abstract class Surface(val engine: Engine) {
     abstract fun readClipboard()
     abstract fun copy(payload: Payload)
     abstract fun scan()
+    open fun qrImage() = scan()
     open fun showCode() { ticket.value = engine.discovery.ticket() }
     open fun host() {}
     open fun radios() {}
@@ -55,12 +57,14 @@ abstract class Surface(val engine: Engine) {
         val p = selection.value ?: return
         if (engine.send(p, peer, password.value, clear.value) != null) {
             selection.value = null
+            recipient.value = null
             password.value = ""
             clear.value = false
             page.value = "home"
         }
     }
     fun select(payload: Payload) {
+        if (!engine.status.value.active) engine.status.value = Status()
         note.value = ""
         selection.value = payload
         page.value = "home"

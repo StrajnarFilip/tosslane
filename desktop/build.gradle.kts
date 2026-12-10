@@ -6,6 +6,10 @@ plugins {
 kotlin { sourceSets.main { kotlin.srcDir("../ui") } }
 dependencies {
     implementation(project(":core"))
+    implementation("dev.onvoid.webrtc:webrtc-java:1.0.2") { isTransitive = false }
+    val native = if (System.getProperty("os.name").startsWith("Windows")) "windows-x86_64" else "linux-x86_64"
+    runtimeOnly("dev.onvoid.webrtc:webrtc-java:1.0.2:$native") { isTransitive = false }
+    testImplementation(kotlin("test"))
     implementation("net.java.dev.jna:jna-platform:5.17.0")
     implementation(compose.desktop.currentOs)
     implementation("org.jetbrains.compose.material3:material3:1.13.0")

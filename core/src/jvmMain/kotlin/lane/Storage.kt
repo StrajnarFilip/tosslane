@@ -48,8 +48,8 @@ data class JobData(val manifest: Manifest, val secret: String, val alias: String
                    val sources: List<String> = emptyList(), val routes: List<Candidate> = emptyList(),
                    val destination: String = "", val names: Map<String, String> = emptyMap(),
                    val published: Set<String> = emptySet(), val committing: Boolean = false,
-                   val authorized: Boolean = false, val paused: Boolean = false,
-                   val password: Boolean = false, val plain: Boolean = false, val trust: String = "") {
+                   val authorized: Boolean = false, val paused: Boolean = false, val stagingId: String = token(16),
+                   val needsTicket: Boolean = false, val password: Boolean = false, val plain: Boolean = false, val trust: String = "") {
     val sending get() = sources.isNotEmpty()
     val id get() = manifest.id
     val clip get() = manifest.kind != Content.FILES
@@ -197,10 +197,13 @@ fun verifySources(j: JobData, progress: (Long) -> Unit) {
 
 fun JobData.roots() = manifest.items.filter { '/' !in it.path }
 fun JobData.sourceRoots() = manifest.items.indices.filter { '/' !in manifest.items[it].path }.map { sources[it] }
-fun JobData.stage() = File(destination, ".tosslane-$id")
+fun JobData.stage(): File {
+    require(idPattern.matches(stagingId))
+    return File(destination,".tosslane-$stagingId")
+}
 fun JobData.targets() = roots().map { File(destination, names.getValue(it.path)).path }
 
-class Sink(private val store: Store, var job: JobData) {
+class Sink(private val store: Store, var job: JobData, private val space: (File) -> Long = { it.usableSpace }) {
     val root = File(job.destination)
     val stage = job.stage()
     init {
@@ -245,7 +248,7 @@ class Sink(private val store: Store, var job: JobData) {
             }
         }
         val cursor = Cursor(job.manifest, valid)
-        if (root.usableSpace < job.manifest.bytes - cursor.done) throw Space()
+        if (space(root) < job.manifest.bytes - cursor.done) throw Space()
         return cursor
     }
     fun put(e: Entry, i: Int, data: ByteArray) {
@@ -279,6 +282,11 @@ class Sink(private val store: Store, var job: JobData) {
                 }
             }
             require(sha.digest().hex() == e.sha256) { "Verification failed" }
+        }
+        val contents = job.manifest.items.groupBy { it.path.substringBeforeLast('/',"") }
+        for (dir in job.manifest.items.filter { it.directory && it.path.substringBefore('/') !in job.published }) {
+            val expected = contents[dir.path].orEmpty().map { it.path.substringAfterLast('/') }.toSet()
+            require(path(dir).noLink().list()?.toSet() == expected)
         }
         val used = job.names.values.map { normalize(it).lowercase() }.toMutableSet()
         for (entry in job.roots()) {

@@ -15,11 +15,33 @@ import java.util.UUID
 import kotlinx.coroutines.*
 
 private val service = UUID.fromString("544f5353-4c41-4e45-8001-17435b714002")
-private class RadioPipe(val socket: BluetoothSocket, override val link: Link) : Pipe {
-    override val input = socket.inputStream
-    override val output = socket.outputStream
-    override fun timeout(ms: Int) {}
-    override fun close() = socket.close()
+private class RadioPipe(val socket: BluetoothSocket, override val link: Link, scope: CoroutineScope) : Pipe {
+    // BluetoothSocket has no SO_TIMEOUT. Bound stalls without limiting the
+    // duration of a slow, continuously progressing transfer.
+    @Volatile private var last = SystemClock.elapsedRealtime()
+    @Volatile private var limit = 10000
+    private fun progress() { last = SystemClock.elapsedRealtime() }
+    private val watchdog = scope.launch {
+        while (isActive) {
+            delay(1000)
+            if (SystemClock.elapsedRealtime() - last > limit) {
+                runCatching { socket.close() }
+                break
+            }
+        }
+    }
+    override val input = object : FilterInputStream(socket.inputStream) {
+        override fun read() = super.read().also { progress() }
+        override fun read(b: ByteArray, off: Int, len: Int) = super.read(b,off,len).also { progress() }
+    }
+    override val output = object : OutputStream() {
+        private val stream = socket.outputStream
+        override fun write(b: Int) { stream.write(b); progress() }
+        override fun write(b: ByteArray, off: Int, len: Int) { stream.write(b,off,len); progress() }
+        override fun flush() = stream.flush()
+    }
+    override fun timeout(ms: Int) { progress(); limit = ms }
+    override fun close() { watchdog.cancel(); socket.close() }
 }
 private fun bluetoothId(s: String) = UUID.fromString(
     s.take(8) + "-" + s.substring(8,12) + "-" + s.substring(12,16) + "-" + s.substring(16,20) + "-" + s.drop(20))
@@ -31,6 +53,9 @@ class Links(val host: Phone) {
     private val wifi = app.getSystemService(WifiManager::class.java)
     private val bt get() = app.getSystemService(BluetoothManager::class.java)?.adapter
     private val handler = Handler(Looper.getMainLooper())
+    private val retire = Runnable {
+        if (!e.status.value.active) leave()
+    }
     private var hot: WifiManager.LocalOnlyHotspotReservation? = null
     private var p2p: Pair<WifiP2pManager, WifiP2pManager.Channel>? = null
     private var ssid = ""
@@ -57,7 +82,7 @@ class Links(val host: Phone) {
     }
     private val advertise = object : AdvertiseCallback() {}
     private fun serve(s: BluetoothServerSocket, link: Link) = e.scope.launch {
-        try { while (isActive) e.accept(RadioPipe(s.accept(),link)) } catch (_: IOException) {}
+        try { while (isActive) e.accept(RadioPipe(s.accept(),link,e.scope)) } catch (_: IOException) {}
     }
     @Synchronized fun restart() {
         if (radio?.isActive == true) return
@@ -96,15 +121,24 @@ class Links(val host: Phone) {
                         AdvertiseData.Builder().addServiceUuid(ParcelUuid(bluetoothId(current))).build(), advertise)
                     tag = current
                 }
-                if (visible && Link.DIRECT in prefs.enabled) runCatching { aware?.start() } else aware?.close()
+                if (SDK_INT >= 29) {
+                    if (visible && Link.DIRECT in prefs.enabled) runCatching { aware?.start() } else aware?.close()
+                }
                 delay(2500)
             }
         }
     }
-    fun ticket() = e.discovery.ticket(ssid, pass)
+    fun ticket(): Ticket {
+        if (ssid.isNotEmpty()) {
+            handler.removeCallbacks(retire)
+            handler.postDelayed(retire,130000)
+        }
+        return e.discovery.ticket(ssid,pass)
+    }
     fun handoff(t: Ticket) {
         e.scope.launch {
             val peer = t.peer()
+            host.recipient.value = null
             repeat(12) {
                 if (e.discovery.peers.value.none { it.id == t.id }) delay(250)
             }
@@ -116,19 +150,24 @@ class Links(val host: Phone) {
     }
     fun dial(c: Candidate): Pipe {
         if (c.link == Link.NFC) return checkNotNull(tap)
-        if (c.link == Link.DIRECT) return checkNotNull(aware).dial(c)
+        if (c.link == Link.DIRECT) {
+            if (SDK_INT < 29) throw IOException("Aware unavailable")
+            return checkNotNull(aware).dial(c)
+        }
         if (c.link == Link.RFCOMM || c.link == Link.BLE) {
             val device = checkNotNull(bt).getRemoteDevice(c.address)
             val socket = if (c.link == Link.BLE && SDK_INT >= 29) device.createInsecureL2capChannel(c.port)
                          else device.createInsecureRfcommSocketToServiceRecord(service)
             val limit = e.scope.launch { delay(12000); runCatching { socket.close() } }
-            try { socket.connect(); return RadioPipe(socket,c.link) }
+            try { socket.connect(); return RadioPipe(socket,c.link,e.scope) }
             catch (ex: Exception) { socket.close(); throw IOException(ex) }
             finally { limit.cancel() }
         }
         val net = network ?: cm.allNetworks.firstOrNull { n ->
             c.bind.isNotEmpty() && cm.getLinkProperties(n)?.linkAddresses?.any { it.address.hostAddress == c.bind } == true
         } ?: return dialTcp(c)
+        val ip = literal(c.address)
+        if (cm.getLinkProperties(net)?.linkAddresses?.none { onLink(ip,it.address) } != false) throw IOException("No local route")
         val sock = net.socketFactory.createSocket()
         try { sock.connect(InetSocketAddress(literal(c.address), c.port),3000); return Tcp(sock,c.link) }
         catch (ex: Exception) { sock.close(); throw IOException(ex) }
@@ -180,15 +219,18 @@ class Links(val host: Phone) {
                 override fun onAvailable(n: Network) {
                     network = n
                     val peer = t.peer()
+                    host.recipient.value = null
                     host.send(peer.copy(routes = peer.routes.map { it.copy(link = Link.HOTSPOT) }))
                 }
                 override fun onUnavailable() { host.note.value = "Wi-Fi connection declined. Try nearby sharing." }
             }
+            handler.postDelayed(retire,130000)
             joining = cb
             cm.requestNetwork(req,cb,45000)
         }
     }
     fun leave() {
+        handler.removeCallbacks(retire)
         joining?.let { runCatching { cm.unregisterNetworkCallback(it) } }
         network = null; joining = null
         hot?.close(); hot = null
@@ -201,7 +243,7 @@ class Links(val host: Phone) {
         runCatching { bt?.bluetoothLeAdvertiser?.stopAdvertising(advertise) }
         runCatching { classic?.close() }; classic = null
         runCatching { ble?.close() }; ble = null
-        aware?.close()
+        if (SDK_INT >= 29) aware?.close()
         leave()
     }
 }

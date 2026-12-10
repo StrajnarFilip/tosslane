@@ -82,7 +82,7 @@ data class Settings(val visibility: Visibility = Visibility.EVERYONE, val until:
                     val auto: Boolean = true, val pairs: List<Trust> = emptyList(),
                     val destination: String = "", val allowClear: Boolean = false,
                     val enabled: Set<Link> = setOf(Link.IP, Link.DIRECT, Link.HOTSPOT, Link.RFCOMM, Link.BLE),
-                    val preferred: Link? = null, val background: Boolean = false, val login: Boolean = false) {
+                    val preferred: Link? = null, val background: Boolean = false, val login: Boolean = false, val internet: Internet = Internet()) {
     fun visible(now: Long) = if (until > now) Visibility.EVERYONE else visibility
     fun canOffer(pair: Trust?, now: Long) = when (visible(now)) {
         Visibility.HIDDEN -> false
@@ -120,19 +120,48 @@ data class Status(val phase: Phase = Phase.IDLE, val message: String = "", val d
 }
 
 // The receiver is authoritative. An ack lost after fsync must not cause another write.
+data class Chunk(val file: Int, val index: Int, val length: Int)
+enum class StreamState { WRITING, VERIFYING, COMMITTED, CANCELLED, PAUSED }
+const val PAUSE = -1
+const val CANCEL = -2
+const val FINISH = -3
+const val MIGRATE = -4
+
 class Cursor(val manifest: Manifest, verified: Set<Int>) {
-    val ranges = verified.toMutableSet()
+    val layout = manifest.items.flatMapIndexed { f, e -> e.chunks.indices.map { Chunk(f,it,e.length(it)) } }
+    private val valid = verified.toMutableSet()
+    val ranges: Set<Int> get() = valid
+    var state = StreamState.WRITING
+        private set
     var done = 0L
         private set
     init {
-        var i = 0
-        for (e in manifest.items) for (j in e.chunks.indices) if (i++ in ranges) done += e.length(j)
-        require(ranges.all { it in 0 until i })
+        require(valid.all { it in layout.indices })
+        done = valid.sumOf { layout[it].length.toLong() }
     }
     fun ack(index: Int, length: Int) {
-        if (ranges.add(index)) done += length
+        require(state == StreamState.WRITING && layout[index].length == length)
+        if (valid.add(index)) done += length
+    }
+    fun control(frame: Int) {
+        require(state == StreamState.WRITING)
+        state = when (frame) {
+            PAUSE -> StreamState.PAUSED
+            CANCEL -> StreamState.CANCELLED
+            FINISH -> {
+                require(valid.size == layout.size && done == manifest.bytes)
+                StreamState.VERIFYING
+            }
+            MIGRATE -> StreamState.WRITING
+            else -> error("Unknown control frame")
+        }
+    }
+    fun committed() {
+        check(state == StreamState.VERIFYING)
+        state = StreamState.COMMITTED
     }
 }
+fun nfcAllowed(size: Long) = size in 0L..NFC_LIMIT.toLong()
 
 @Serializable
 data class Hello(val id: String, val alias: String, val proofs: List<String>,
@@ -142,4 +171,35 @@ data class Hello(val id: String, val alias: String, val proofs: List<String>,
 data class Request(val id: String, val alias: String, val proof: String = "", val resume: Boolean = false,
                    val password: Boolean = false, val plain: Boolean = false, val cancel: Boolean = false)
 @Serializable
-data class Decision(val action: String, val pair: String = "", val verified: List<Int> = emptyList())
+data class Decision(val action: String, val pair: String = "", val verified: List<Int> = emptyList(), val ice: Boolean = false, val relay: Boolean = false)
+
+@Serializable
+data class Internet(val enabled: Boolean = false, val stun: String = "", val allowRelay: Boolean = false,
+                    val turn: String = "", val username: String = "", val credential: String = "",
+                    val metered: Boolean = false) {
+    fun valid(relay: Boolean) = enabled && if (relay) allowRelay && turn.matches(Regex("turns?:[^@ /]+")) &&
+        username.isNotBlank() && credential.isNotEmpty() else stun.isBlank() || stun.matches(Regex("stuns?:[^@ /]+"))
+}
+
+// Count structure before JSON decoding, so a frame full of empty values or
+// deeply nested arrays cannot expand into an unbounded object graph.
+fun checkStructure(bytes: ByteArray) {
+    var quoted = false
+    var escape = false
+    var depth = 0
+    var elements = 0
+    for (b in bytes) {
+        val c = b.toInt().toChar()
+        if (quoted) {
+            if (escape) escape = false
+            else if (c == '\\') escape = true
+            else if (c == '"') quoted = false
+        } else when (c) {
+            '"' -> quoted = true
+            '[', '{' -> require(++depth <= 8)
+            ']', '}' -> require(--depth >= 0)
+            ',' -> require(++elements <= MAX_CHUNKS + 10 * MAX_ITEMS)
+        }
+    }
+    require(depth == 0 && !quoted)
+}

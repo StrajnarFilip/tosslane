@@ -26,6 +26,41 @@ object TemporaryWifi {
         check(p.exitValue() == 0)
     }
     @Synchronized fun close() { cleanup?.let { runCatching(it) }; cleanup = null }
+    @Synchronized fun host(e: Engine): Ticket {
+        close()
+        val name = "TossLane-" + token(5)
+        val ssid: String
+        val pass: String
+        try {
+            if (Radio.windows) {
+                val process = ProcessBuilder(File(Radio.native,"LaneBridge.exe").path,"host")
+                    .redirectError(ProcessBuilder.Redirect.DISCARD).start()
+                cleanup = { process.outputStream.close(); if (!process.waitFor(2, TimeUnit.SECONDS)) process.destroy() }
+                val reader = process.inputStream.bufferedReader()
+                ssid = checkNotNull(reader.readLine())
+                pass = checkNotNull(reader.readLine())
+            } else {
+                runCommand("nmcli","device","wifi","hotspot","con-name",name,"ssid",name)
+                cleanup = { runCommand("nmcli","connection","delete",name) }
+                runCommand("nmcli","connection","modify",name,"connection.autoconnect","no")
+                val p = ProcessBuilder("nmcli","--show-secrets","--escape","no","-g","802-11-wireless-security.psk","connection","show",name).start()
+                ssid = name
+                pass = p.inputStream.bufferedReader().readText().trim()
+            }
+            require(pass.length in 8..63)
+            Thread.sleep(1500)
+            scheduleCleanup(e)
+            return e.discovery.ticket(ssid,pass)
+        } catch (ex: Exception) { close(); throw ex }
+    }
+    private fun scheduleCleanup(e: Engine) {
+        val current = cleanup
+        e.scope.launch {
+            withTimeoutOrNull(130000) { e.status.first { it.active } }
+            e.status.first { !it.active }
+            if (cleanup === current) close()
+        }
+    }
     @Synchronized fun join(t: Ticket, e: Engine) {
         close()
         require(t.wifi.length in 1..32 && t.pass.length in 8..63)
@@ -55,11 +90,7 @@ object TemporaryWifi {
                 cleanup = { runCommand("nmcli","connection","delete",name) }
                 runCommand("nmcli","connection","up",name,"passwd-file",secret.path)
             }
-            e.scope.launch {
-                withTimeoutOrNull(120000) { e.status.first { it.active } }
-                e.status.first { !it.active }
-                close()
-            }
+            scheduleCleanup(e)
         } catch (ex: Exception) { close(); throw ex }
         finally { secret.delete() }
     }

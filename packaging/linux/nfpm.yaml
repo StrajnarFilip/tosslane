@@ -1,0 +1,32 @@
+name: tosslane
+arch: amd64
+platform: linux
+version: 0.1.0
+maintainer: TossLane contributors
+description: Offline file and clipboard sharing with a bundled Java runtime
+homepage: https://github.com/StrajnarFilip/tosslane
+contents:
+  - src: build/linux/
+    dst: /opt/tosslane
+    type: tree
+  - src: packaging/linux/tosslane
+    dst: /usr/bin/tosslane
+    file_info:
+      mode: 0755
+  - src: packaging/linux/tosslane.desktop
+    dst: /usr/share/applications/tosslane.desktop
+  - src: packaging/linux/tosslane-send.desktop
+    dst: /usr/share/Thunar/sendto/tosslane.desktop
+  - src: packaging/linux/tosslane.svg
+    dst: /usr/share/icons/hicolor/scalable/apps/tosslane.svg
+overrides:
+  deb:
+    depends: [libc6, libstdc++6, libx11-6, libxext6, libxtst6, libxi6, libxrender1, libxrandr2, libxfixes3, libxdamage1, libxcomposite1, libfontconfig1, libfreetype6, libasound2, libglib2.0-0, libgbm1, libdrm2, libgl1]
+    recommends: [network-manager, bluez, python3-dbus, python3-gi]
+  rpm:
+    depends: [glibc, libstdc++, libX11, libXext, libXtst, libXi, libXrender, libXrandr, libXfixes, libXdamage, libXcomposite, fontconfig, freetype, alsa-lib, glib2, mesa-libgbm, libdrm, libglvnd-glx]
+    recommends: [NetworkManager, bluez, python3-dbus, python3-gobject]
+rpm:
+  compression: gzip
+deb:
+  compression: gzip

@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=TossLane
+Exec=tosslane --send %F
+Icon=tosslane
+MimeType=application/octet-stream;inode/directory;

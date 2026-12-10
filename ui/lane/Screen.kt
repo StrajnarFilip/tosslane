@@ -80,9 +80,11 @@ fun LaneScreen(host: Surface) {
     val page by host.page.collectAsState()
     val prefs by e.settings.collectAsState()
     val selected by host.selection.collectAsState()
+    val recipient by host.recipient.collectAsState()
     val peers by e.discovery.peers.collectAsState()
     val id by e.discovery.id.collectAsState()
     val status by e.status.collectAsState()
+    val plainActive by e.plainActive.collectAsState()
     val incoming by e.incoming.collectAsState()
     val offer by e.offer.collectAsState()
     val pending by e.pending.collectAsState()
@@ -104,7 +106,7 @@ fun LaneScreen(host: Surface) {
                     Box(Modifier.size(36.dp).background(teal, RoundedCornerShape(12.dp)), Alignment.Center) { Plane(Modifier.size(23.dp)) }
                     Spacer(Modifier.width(10.dp))
                     Text("TossLane", Modifier.weight(1f), fontSize = 23.sp, fontWeight = FontWeight.Bold, color = ink, letterSpacing = (-.7).sp)
-                    if (page != "home") TextButton({ go("home") }) { Text("Done") }
+                    if (page != "home") TextButton({ host.recipient.value = null; go("home") }) { Text("Done") }
                     else Box {
                         IconButton({ menu = true }) {
                             Canvas(Modifier.size(24.dp)) {
@@ -156,8 +158,9 @@ fun LaneScreen(host: Surface) {
                         Title("Send to a device")
                         Text(selected!!.description(), maxLines = 5)
                         if (host.touch) Label("Tap phones together or choose a recipient below.")
+                        recipient?.let { peer -> Action("Send to " + peer.alias) { host.send(peer) } }
                         Row {
-                            TextButton({ host.selection.value = null; host.password.value = ""; host.clear.value = false }) { Text("Remove") }
+                            TextButton({ host.selection.value = null; host.recipient.value = null; host.password.value = ""; host.clear.value = false }) { Text("Remove") }
                             TextButton({ go("Advanced") }) { Text("Options") }
                         }
                     }
@@ -181,6 +184,7 @@ fun LaneScreen(host: Surface) {
                             Row {
                                 TextButton({ e.resume(j.id, host.password.value) }) { Text("Resume") }
                                 if (j.sending && !j.clip) TextButton({
+                                    host.recipient.value = null
                                     host.select(Payload(j.sourceRoots().map(::File)))
                                     e.cancel(j.id)
                                 }) { Text("Start over") }
@@ -205,7 +209,7 @@ fun LaneScreen(host: Surface) {
                         if (peers.isEmpty()) Label("Looking for devices… Keep TossLane open on both devices.")
                         peers.forEach { peer ->
                             Row(Modifier.fillMaxWidth().clickable(enabled = !status.active) {
-                                if (selected == null) go("Send") else host.send(peer)
+                                if (selected == null) { host.recipient.value = peer; go("Send") } else host.send(peer)
                             }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Box(Modifier.size(42.dp).background(mint, CircleShape), Alignment.Center) {
                                     Text(peer.alias.take(1), fontWeight = FontWeight.Bold, color = teal)
@@ -222,9 +226,9 @@ fun LaneScreen(host: Surface) {
                         }
                         if (host.canHost) OutlinedButton({ host.host() }, Modifier.fillMaxWidth()) { Text("Create a temporary network") }
                     }
-                    Label("Local only  •  " + if (host.clear.collectAsState().value) "File contents exposed" else "Encrypted transfers")
+                    Label((if (prefs.internet.enabled) "Internet assistance allowed  •  " else "Local only  •  ") + if (host.clear.collectAsState().value || plainActive) "File contents exposed" else "Encrypted transfers")
                 } else {
-                    Title(page)
+                    Title(if (page == "Send" && recipient != null) "Send to " + recipient!!.alias else page)
                     when (page) {
                         "Send" -> Block {
                             Action("Choose files") { host.choose(false) }
@@ -297,7 +301,7 @@ fun LaneScreen(host: Surface) {
                 OutlinedTextField(password, { password = it }, label = { Text("Password") }, visualTransformation = PasswordVisualTransformation())
             } else {
                 Label(if (o.trusted) "Trusted device" else if (o.authenticated) "Paired for this session" else "New device • Confirm who is sending")
-                Text(o.manifest.items.size.toString() + " items • " + size(o.manifest.bytes))
+                Text(o.manifest.items.size.toString() + (if (o.manifest.items.size == 1) " item • " else " items • ") + size(o.manifest.bytes))
                 Text(o.manifest.items.joinToString("\n") { it.path })
                 if (o.manifest.kind == Content.FILES) {
                     Label("Save to " + host.destination)
@@ -323,6 +327,7 @@ fun LaneScreen(host: Surface) {
         TextButton(h::chooseDestination) { Text("Change folder") }
         if (h.touch) {
             Toggle("Stay available in background", s.background) { v -> e.configure { it.copy(background = v) } }
+            TextButton(h::qrImage) { Text("Read a QR image") }
             TextButton(h::radios) { Text("Allow nearby connections") }
         } else Toggle("Launch at login", s.login) { h.login(it) }
     }
@@ -340,8 +345,36 @@ fun LaneScreen(host: Surface) {
         }
     }
     Block {
+        Title("Internet assistance")
+        var policy by remember { mutableStateOf(s.internet) }
+        Toggle("Allow WebRTC", policy.enabled) { policy = policy.copy(enabled = it) }
+        if (policy.enabled) {
+            Label("Use an existing local connection to exchange candidates. Your server can see your public address.")
+            OutlinedTextField(policy.stun, { policy = policy.copy(stun = it.trim()) }, label = { Text("STUN server (optional)") }, singleLine = true)
+            Toggle("Allow mobile or metered data",policy.metered) { policy = policy.copy(metered = it) }
+            Toggle("Allow TURN relay",policy.allowRelay) { policy = policy.copy(allowRelay = it) }
+            if (policy.allowRelay) {
+                OutlinedTextField(policy.turn, { policy = policy.copy(turn = it.trim()) }, label = { Text("TURN server") }, singleLine = true)
+                OutlinedTextField(policy.username, { policy = policy.copy(username = it) }, label = { Text("Relay user") }, singleLine = true)
+                OutlinedTextField(policy.credential, { policy = policy.copy(credential = it) }, label = { Text("Relay credential") },
+                    singleLine = true, visualTransformation = PasswordVisualTransformation())
+            }
+        }
+        if (policy != s.internet) Button({
+            if (!policy.enabled || (policy.valid(false) && (!policy.allowRelay || policy.valid(true))))
+                e.configure { it.copy(internet = policy, preferred = null) }
+            else h.note.value = "Check your STUN or TURN address and relay credentials."
+        }) { Text("Save internet settings") }
+        if (s.internet.enabled) {
+            Toggle("Prefer direct WebRTC", s.preferred == Link.ICE) { v -> e.configure { it.copy(preferred = if (v) Link.ICE else null) } }
+            if (s.internet.allowRelay) Toggle("Force relay for WebRTC", s.preferred == Link.RELAY) { v ->
+                e.configure { it.copy(preferred = if (v) Link.RELAY else null) }
+            }
+        }
+    }
+    Block {
         Title("Connections")
-        val links = if (h.touch) listOf(Link.IP, Link.RFCOMM, Link.BLE, Link.NFC, Link.HOTSPOT, Link.DIRECT) else listOf(Link.IP)
+        val links = if (h.touch) listOf(Link.IP, Link.RFCOMM, Link.BLE, Link.NFC, Link.HOTSPOT, Link.DIRECT) else listOf(Link.IP, Link.BLE, Link.RFCOMM)
         for (l in links) {
             val label = when (l) {
                 Link.NFC -> "NFC only • experimental, 4 KB"
@@ -354,6 +387,7 @@ fun LaneScreen(host: Surface) {
             }) { Text(if (s.preferred == l) "Preferred • tap for automatic" else "Prefer " + l.name) }
         }
         val status by e.status.collectAsState()
-        Label("Local only • " + (status.link?.name ?: "No active route") + " • " + e.discovery.peers.value.size + " nearby")
+        val nearby by e.discovery.peers.collectAsState()
+        Label((if (s.internet.enabled) "Internet allowed • " else "Local only • ") + (status.link?.name ?: "No active route") + " • " + nearby.size + " nearby")
     }
 }

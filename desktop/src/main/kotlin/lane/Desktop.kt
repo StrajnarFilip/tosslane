@@ -17,7 +17,7 @@ import javax.swing.SwingUtilities
 import kotlinx.coroutines.launch
 
 private val windows = System.getProperty("os.name").startsWith("Windows")
-private class DesktopHost(e: Engine) : Surface(e) {
+internal class DesktopHost(e: Engine, private val testClipboard: Clipboard? = null) : Surface(e) {
     lateinit var owner: Window
     private fun chooser(dir: Boolean, multi: Boolean = false, selected: (List<File>) -> Unit) {
         SwingUtilities.invokeLater {
@@ -43,7 +43,10 @@ private class DesktopHost(e: Engine) : Surface(e) {
         }
     }
     override fun picked(t: Ticket) {
-        if (t.wifi.isEmpty()) return super.picked(t)
+        if (t.wifi.isEmpty()) {
+            if (selection.value == null) { note.value = "Select files first, then scan the recipient’s code."; page.value = "Send"; return }
+            return super.picked(t)
+        }
         consent.value = "Join the temporary Wi-Fi network? Your current connection may be interrupted." to {
             engine.scope.launch {
                 attempt("Could not join. Use your system Wi-Fi settings and try again.") {
@@ -55,8 +58,18 @@ private class DesktopHost(e: Engine) : Surface(e) {
             }
         }
     }
+    override val canHost = true
     override val canJoin = true
-    private val clipboard get() = Toolkit.getDefaultToolkit().systemClipboard
+    override fun host() {
+        consent.value = "Creating a temporary network may interrupt your Wi-Fi. Scan its code on the other device to join." to {
+            engine.scope.launch {
+                attempt("Cannot create a temporary network. Check Wi-Fi permissions or create one on the other device.") {
+                    ticket.value = TemporaryWifi.host(engine)
+                }
+            }
+        }
+    }
+    private val clipboard get() = testClipboard ?: Toolkit.getDefaultToolkit().systemClipboard
     override fun readClipboard() = attempt("No supported clipboard content. Copy text, an image or files first.") {
         val contents = checkNotNull(clipboard.getContents(null))
         val html = contents.transferDataFlavors.firstOrNull { it.isMimeTypeEqual("text/html") }
@@ -132,11 +145,18 @@ fun desktop(e: Engine, files: List<File>) = application {
     val host = remember { DesktopHost(e).also { if (files.isNotEmpty()) it.select(Payload(files)) } }
     var shown by remember { mutableStateOf(true) }
     var tray by remember { mutableStateOf(false) }
-    fun quit() { TemporaryWifi.close(); e.close(); exitApplication() }
+    fun quit() { Radio.stop(); TemporaryWifi.close(); e.close(); exitApplication() }
     Window(onCloseRequest = { if (tray) shown = false else quit() }, visible = shown, title = "TossLane",
         state = rememberWindowState(width = 540.dp, height = 744.dp)) {
         DisposableEffect(window) {
             host.owner = window
+            val server = Launch.listen(e) { paths ->
+                SwingUtilities.invokeLater {
+                    shown = true
+                    window.toFront()
+                    if (paths.isNotEmpty()) host.select(Payload(paths))
+                }
+            }
             window.minimumSize = java.awt.Dimension(370, 480)
             val drop = DropTarget(window, object : DropTargetAdapter() {
                 override fun drop(event: DropTargetDropEvent) {
@@ -182,6 +202,7 @@ fun desktop(e: Engine, files: List<File>) = application {
                 }
             }.getOrNull() else null
             onDispose {
+                server.close()
                 if (item != null) SystemTray.getSystemTray().remove(item)
                 keys.removeKeyEventDispatcher(listener)
                 drop.isActive = false

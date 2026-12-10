@@ -42,8 +42,13 @@ fun literal(address: String): InetAddress {
 fun dialTcp(route: Candidate): Pipe {
     val sock = Socket()
     try {
-        if (route.bind.isNotEmpty()) sock.bind(InetSocketAddress(literal(route.bind), 0))
-        sock.connect(InetSocketAddress(literal(route.address), route.port), 2800)
+        val ip = literal(route.address)
+        if (route.bind.isNotEmpty()) {
+            val local = literal(route.bind)
+            if (!onLink(ip,local)) throw IOException("Off-link address")
+            sock.bind(InetSocketAddress(local, 0))
+        } else if (!ip.isLoopbackAddress && addresses().none { onLink(ip,it) }) throw IOException("No direct route")
+        sock.connect(InetSocketAddress(ip, route.port), 2800)
         return Tcp(sock, route.link)
     } catch (e: Exception) { sock.close(); throw e }
 }
@@ -108,7 +113,7 @@ class Channel(val pipe: Pipe, server: Boolean, secret: String = "", bootstrap: (
     inline fun <reified T> receive(max: Int = 65536): T {
         val size = input.readInt()
         require(size in 1..max)
-        return codec.decodeFromString(ByteArray(size).also(input::readFully).decodeToString(throwOnInvalidSequence = true))
+        return codec.decodeFromString(ByteArray(size).also(input::readFully).also(::checkStructure).decodeToString(throwOnInvalidSequence = true))
     }
     fun chunk(index: Int, data: ByteArray, plain: Boolean) {
         output.writeInt(index)

@@ -23,6 +23,7 @@ android {
 }
 dependencies {
     implementation(project(":core"))
+    implementation("io.github.webrtc-sdk:android:150.7871.10")
     implementation("com.journeyapps:zxing-android-embedded:4.3.0")
     implementation("androidx.activity:activity-compose:1.13.0")
     implementation("androidx.compose.material3:material3:1.5.0")

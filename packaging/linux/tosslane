@@ -1,0 +1,7 @@
+#!/bin/sh
+set -eu
+case "${LC_ALL:-${LC_CTYPE:-${LANG:-C}}}" in
+    C|POSIX) export LC_ALL=C.UTF-8 ;;
+esac
+root=${TOSSLANE_INSTALL:-/opt/tosslane}
+exec "$root/runtime/bin/java" --enable-native-access=ALL-UNNAMED -Dtosslane.launcher=/usr/bin/tosslane -Dtosslane.native="$root/native" -cp "$root/lib/*" lane.MainKt "$@"

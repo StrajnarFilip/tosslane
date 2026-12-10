@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=TossLane
+Comment=Share files and clipboard content nearby
+Exec=tosslane --send %F
+TryExec=tosslane
+Icon=tosslane
+Terminal=false
+Categories=Network;FileTransfer;
+MimeType=application/octet-stream;inode/directory;
+StartupWMClass=lane-MainKt

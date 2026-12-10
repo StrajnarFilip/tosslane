@@ -1,4 +1,7 @@
 #!/bin/sh
 set -eu
+case "${LC_ALL:-${LC_CTYPE:-${LANG:-C}}}" in
+    C|POSIX) export LC_ALL=C.UTF-8 ;;
+esac
 here=$(CDPATH='' cd -- "$(dirname "$0")/.." && pwd)
 exec "${JAVA_HOME:+$JAVA_HOME/bin/}java" -cp "$here/desktop/build/install/tosslane/lib/*" lane.MainKt "$@"

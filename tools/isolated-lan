@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Two running containers with TossLane installed, on one internal Podman bridge.
+set -eu
+transfer() {
+  local tx=$1 rx=$2
+  podman exec "$tx" sh -c 'head -c 3199911 /dev/urandom >/tmp/packet.bin'
+  podman exec "$rx" sh -c 'echo o | timeout 65 tosslane receive --once >/tmp/offer 2>&1' &
+  local worker=$!
+  sleep 3
+  local alias
+  alias=$(podman exec "$rx" awk '/Listening/{ print $2,$3,$4 }' /tmp/offer)
+  echo "$tx -> $rx ($alias)"
+  test -n "$alias"
+  podman exec "$tx" timeout 55 tosslane send "$alias" /tmp/packet.bin
+  wait "$worker"
+  local before after
+  before=$(podman exec "$tx" sha256sum /tmp/packet.bin | cut -d' ' -f1)
+  after=$(podman exec "$rx" sha256sum /root/Downloads/TossLane/packet.bin | cut -d' ' -f1)
+  echo "$before $after"
+  test "$before" = "$after"
+}
+transfer "$1" "$2"
+transfer "$2" "$1"
