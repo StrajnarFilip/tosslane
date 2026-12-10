@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+cli=${TOSSLANE_BIN:-tools/tosslane}
+tmp=$(mktemp -d)
+trap 'test -z "${pid:-}" || kill "$pid" 2>/dev/null || true; rm -rf "$tmp"' EXIT
+export TOSSLANE_LOOPBACK=1 TOSSLANE_DOWNLOADS="$tmp/out"
+mkdir -p "$tmp/旅/empty" "$tmp/other" "$tmp/out"
+touch "$tmp/旅/nothing"
+head -c 5295437 /dev/urandom > "$tmp/旅/file"
+echo untouched > "$tmp/out/test"
+echo first > "$tmp/test"
+echo second > "$tmp/other/test"
+TOSSLANE_HOME="$tmp/b" "$cli" receive --once <<<y >"$tmp/receiver" 2>&1 &
+pid=$!
+for n in $(seq 1 100); do if grep -q Listening "$tmp/receiver"; then break; fi; sleep .1; done
+port=$(awk '/Listening/{print $NF}' "$tmp/receiver")
+test -n "$port" || { cat "$tmp/receiver"; exit 1; }
+TOSSLANE_HOME="$tmp/a" "$cli" send "loopback:$port" "$tmp/旅" "$tmp/test" "$tmp/other/test" || { cat "$tmp/receiver"; exit 1; }
+wait "$pid" || { cat "$tmp/receiver"; exit 1; }
+pid=
+cat "$tmp/receiver"
+diff -r "$tmp/旅" "$tmp/out/旅"
+grep -q untouched "$tmp/out/test"
+cmp "$tmp/test" "$tmp/out/test (2)"
+cmp "$tmp/other/test" "$tmp/out/test (2) (2)"
+sha256sum "$tmp/"{旅,out/旅}/file

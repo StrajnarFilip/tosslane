@@ -1,0 +1,4 @@
+#!/bin/sh
+set -eu
+here=$(CDPATH='' cd -- "$(dirname "$0")/.." && pwd)
+exec "${JAVA_HOME:+$JAVA_HOME/bin/}java" -cp "$here/desktop/build/install/tosslane/lib/*" lane.MainKt "$@"
