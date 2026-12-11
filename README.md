@@ -1,6 +1,6 @@
 # TossLane
 
-TossLane is an offline file and clipboard transfer app for two installations. This repository is a development build. The JVM transfer path works between separate processes, across an isolated Debian/Fedora network and with Android over forwarded TCP. Native radio paths need device testing. Read [verification and limitations](docs/verification.md) before relying on a specific pairing.
+TossLane is an offline file and clipboard transfer app for two installations. This repository is a development build. The JVM transfer path works between separate processes, across an isolated Debian/Fedora network and with Android over forwarded TCP. A physical Android 17 phone and Fedora 45 exchanged files over Bluetooth LE with phone Wi-Fi off. Reconnecting from Fedora was unreliable. Read [verification and limitations](docs/verification.md) before relying on a specific pairing.
 
 ## Exchange something
 
@@ -26,6 +26,8 @@ On interruptions keep the original files. Reopen both apps, release any receiver
 ./gradlew -PdesktopOnly :desktop:run
 tools/tosslane
 tools/smoke
+# Linux Bluetooth framing tests without a radio
+tools/test-linux-radio.py
 # Optional local coturn integration with an ephemeral test credential
 tools/test-turn
 ```
@@ -43,7 +45,7 @@ The scripts assemble installable packages in `dist/`. Build products, local SDKs
 | Fedora | Same Linux command | `sudo dnf install ./dist/tosslane-0.1.0-1.x86_64.rpm`, then `tosslane` | `sudo dnf remove tosslane` |
 | Windows | On Windows run `./tools/windows-package.ps1` with PowerShell, Inno Setup 6, JDK 25 and .NET SDK 10.0.405 | Run `TossLane-0.1.0-x64.exe`, then launch TossLane from Start | Use Installed apps → TossLane → Uninstall |
 
-The Linux script needs Bash, Python 3, curl, tar, sha256sum and jlink. It verifies a pinned nFPM download. Both packages include a Java runtime, the desktop libraries, a launcher, a desktop entry and Thunar Send To integration. For Bluetooth install BlueZ, Python 3 D-Bus and the GLib bindings, including recommended packages. NetworkManager with nmcli is used for temporary Wi-Fi. The installer does not change firewall policy. Permit the application on the intended private network, including multicast DNS and the application listener, if discovery or transfers are blocked.
+The Linux script needs Bash, Python 3, curl, tar, sha256sum and jlink. It verifies a pinned nFPM download. Both packages include a Java runtime, the desktop libraries, a launcher, a desktop entry and Thunar Send To integration. For Bluetooth install BlueZ, Python 3 D-Bus and the GLib bindings, including recommended packages. BLE file transfer on Linux also needs an adapter with LE credit-based channels and system Python 3.14+ for [LE socket addressing](https://docs.python.org/3.15/library/socket.html#socket-families). On older Python versions the helper can still discover BLE advertisements and use RFCOMM where available. NetworkManager with nmcli is used for temporary Wi-Fi. The installer does not change firewall policy. Permit the application on the intended private network, including multicast DNS and the application listener, if discovery or transfers are blocked.
 
 The included Windows EXE uses the alternate Linux cross-build, `tools/windows-cross`. It needs the same JDK, .NET SDK 10.0.405, curl, unzip, Python 3 and makensis with its Unicode stubs and includes. It verifies the Windows Temurin JRE and WebRTC JNI jar checksums, publishes a self-contained win-x64 helper and embeds them using NSIS. The installer bootstrap is a 32-bit Windows executable that checks for x64 and launches a 64-bit JVM. The Windows-host workflow uses jpackage and Inno Setup instead. The builds share code and have separate packaging paths.
 

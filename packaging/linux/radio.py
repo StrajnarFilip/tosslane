@@ -1,7 +1,7 @@
 """Optional BlueZ adapter. The main process handles authorization and all TLS."""
-import os
 import secrets
 import socket
+import struct
 import sys
 import threading
 import uuid
@@ -10,6 +10,7 @@ import dbus
 import dbus.service
 import dbus.mainloop.glib
 from gi.repository import GLib
+from radio_streams import advertised_routes, pump
 
 TAG, SCAN, CLASSIC = sys.argv[1:]
 UUID = '544f5353-4c41-4e45-8001-17435b714002'
@@ -27,33 +28,25 @@ advertising = dbus.Interface(radio, BLUEZ + '.LEAdvertisingManager1')
 loop = GLib.MainLoop()
 pending = set()
 output = threading.Lock()
+le_supported = hasattr(socket, 'BDADDR_LE_PUBLIC') and hasattr(socket, 'BT_SNDMTU')
+le_slots = threading.BoundedSemaphore(2)
 
 def emit(*fields):
     with output:
         print(*fields, flush=True)
 
-def pump(source, sink):
-    try:
-        while True:
-            data = source.recv(32768)
-            if not data:
-                break
-            sink.sendall(data)
-    except OSError:
-        pass
-    finally:
-        try:
-            sink.shutdown(socket.SHUT_WR)
-        except OSError:
-            pass
-
-def bridge(stream, direction):
+def bridge(stream, direction, le=False):
     with stream, socket.socket() as listener:
+        mtu = None
+        if le:
+            mtu, = struct.unpack('H', stream.getsockopt(socket.SOL_BLUETOOTH, socket.BT_SNDMTU, 2))
+            if not mtu:
+                raise OSError("Invalid Bluetooth MTU")
         listener.bind(('127.0.0.1', 0))
         listener.listen(1)
         listener.settimeout(6)
         secret = secrets.token_hex(32)
-        emit(direction, listener.getsockname()[1], secret)
+        emit(direction, listener.getsockname()[1], secret, "le" if le else "classic")
         client, _ = listener.accept()
         with client:
             client.settimeout(6)
@@ -62,7 +55,7 @@ def bridge(stream, direction):
             client.settimeout(None)
             thread = threading.Thread(target=pump, args=(stream, client), daemon=True)
             thread.start()
-            pump(client, stream)
+            pump(client, stream, mtu)
             thread.join(timeout=5)
 
 class Profile(dbus.service.Object):
@@ -81,6 +74,43 @@ class Profile(dbus.service.Object):
     def Release(self):
         pass
 
+def le_socket():
+    stream = socket.socket(socket.AF_BLUETOOTH, socket.SOCK_SEQPACKET, socket.BTPROTO_L2CAP)
+    try:
+        stream.bind((socket.BDADDR_ANY, 0, 0, socket.BDADDR_LE_PUBLIC))
+        return stream
+    except Exception:
+        stream.close()
+        raise
+
+def le_dial(addr, psm, random):
+    try:
+        with le_socket() as stream:
+            stream.settimeout(10)
+            kind = socket.BDADDR_LE_RANDOM if random else socket.BDADDR_LE_PUBLIC
+            stream.connect((addr, psm, 0, kind))
+            stream.settimeout(None)
+            bridge(stream, 'outgoing', True)
+    except OSError:
+        emit('failed')
+
+def le_incoming(stream):
+    try:
+        bridge(stream, 'incoming', True)
+    except OSError:
+        pass
+    finally:
+        le_slots.release()
+
+def le_listen(server):
+    with server:
+        while True:
+            stream, _ = server.accept()
+            if not le_slots.acquire(blocking=False):
+                stream.close()
+                continue
+            threading.Thread(target=le_incoming,args=(stream,),daemon=True).start()
+
 class Advertisement(dbus.service.Object):
     @dbus.service.method('org.freedesktop.DBus.Properties', in_signature='s', out_signature='a{sv}')
     def GetAll(self, interface):
@@ -94,10 +124,19 @@ class Advertisement(dbus.service.Object):
 def seen(path, props):
     if not path.startswith(adapter + '/dev_'):
         return
-    for service in props.get('UUIDs', []):
-        raw = str(service).replace('-','')
-        if raw.startswith('544f5353') and str(service) != UUID:
-            emit('peer',raw[:28]+'0000',path.rsplit('dev_',1)[-1].replace('_',':'))
+    addr = path.rsplit('dev_',1)[-1].replace('_',':')
+    for route in advertised_routes(props, addr, le_supported, UUID):
+        emit(*route)
+
+def connect_le(addr, psm):
+    try:
+        path = adapter + '/dev_' + addr.replace(':','_')
+        props = dbus.Interface(bus.get_object(BLUEZ,path),'org.freedesktop.DBus.Properties')
+        random = str(props.Get(BLUEZ+'.Device1','AddressType')) == 'random'
+        threading.Thread(target=le_dial,args=(addr,psm,random),daemon=True).start()
+    except dbus.DBusException:
+        emit('failed')
+    return False
 
 def connect(addr):
     path = adapter + '/dev_' + addr.replace(':','_')
@@ -114,6 +153,11 @@ def commands():
         cmd, address = line.strip().split(' ',1)
         if cmd == 'connect':
             GLib.idle_add(connect,address)
+        elif cmd == 'le' and le_supported:
+            addr, psm = address.split()
+            GLib.idle_add(connect_le,addr,int(psm))
+        else:
+            emit('failed')
     GLib.idle_add(loop.quit)
 
 profile = Profile(bus, '/app/tosslane/profile')
@@ -130,6 +174,14 @@ if SCAN == 'true':
     scanner.SetDiscoveryFilter({'Transport':'le','DuplicateData':dbus.Boolean(True)})
     scanner.StartDiscovery()
     if TAG != '-':
+        if le_supported:
+            try:
+                server = le_socket()
+                server.listen(2)
+                TAG = TAG[:28] + format(server.getsockname()[1], '04x')
+                threading.Thread(target=le_listen,args=(server,),daemon=True).start()
+            except OSError:
+                pass
         try:
             advertising.RegisterAdvertisement(ad.__dbus_object_path__, {},reply_handler=lambda: None,error_handler=lambda error: None)
         except dbus.DBusException:
@@ -137,7 +189,7 @@ if SCAN == 'true':
 def refresh():
     for path, info in objects.GetManagedObjects().items():
         props = info.get(BLUEZ+'.Device1',{})
-        if 'RSSI' in props:
+        if 'RSSI' in props or props.get('Connected'):
             seen(str(path),props)
     return True
 if SCAN == 'true':

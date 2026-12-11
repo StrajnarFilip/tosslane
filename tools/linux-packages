@@ -13,7 +13,7 @@ fi
 python3 -c 'import shutil; shutil.rmtree("build/linux",ignore_errors=True)'
 mkdir -p build/linux/native
 cp -r desktop/build/install/tosslane/lib build/linux/
-if test -f packaging/linux/radio.py; then cp packaging/linux/radio.py build/linux/native/; fi
+if test -f packaging/linux/radio.py; then cp packaging/linux/radio.py packaging/linux/radio_streams.py build/linux/native/; fi
 "$JAVA_HOME/bin/jlink" --add-modules java.base,java.desktop,java.logging,java.naming,java.management,java.sql,java.xml,jdk.crypto.ec,jdk.unsupported,jdk.localedata,jdk.charsets,jdk.accessibility --strip-debug --no-header-files --no-man-pages --compress=zip-6 --output build/linux/runtime
 for target in deb rpm; do
   build/bin/nfpm package -f packaging/linux/nfpm.yaml -p "$target" -t dist/

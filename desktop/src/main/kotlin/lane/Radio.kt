@@ -17,12 +17,16 @@ object Radio {
     fun start(e: Engine) {
         if (!helper.isFile || System.getenv("TOSSLANE_LOOPBACK") == "1") return
         e.dial = { route ->
-            if (route.link == Link.RFCOMM) {
-                if (!route.address.matches(Regex("[a-fA-F0-9:]{12,17}"))) throw IOException()
+            if (route.link == Link.RFCOMM || route.link == Link.BLE) {
+                if (!route.address.matches(Regex("(?:[a-fA-F0-9]{2}:){5}[a-fA-F0-9]{2}"))) throw IOException()
+                val command = if (route.link == Link.BLE) {
+                    if (windows || route.port !in 128..255) throw IOException()
+                    "le ${route.address} ${route.port}"
+                } else "connect ${route.address}"
                 val result = CompletableFuture<Pipe>()
                 outgoing = result
                 try {
-                    (commands ?: throw IOException()).println("connect " + route.address)
+                    (commands ?: throw IOException()).println(command)
                     result.get(15000,TimeUnit.MILLISECONDS)
                 } catch (ex: Exception) { throw IOException(ex) }
                 finally { outgoing = null }
@@ -56,11 +60,14 @@ object Radio {
                 val fields = line.split(" ")
                 when (fields.first()) {
                     "peer" -> e.discovery.found(fields[1],Candidate(fields[2],1,Link.RFCOMM))
+                    "le-peer" -> fields.getOrNull(3)?.toIntOrNull()?.takeIf { it in 128..255 }?.let {
+                        e.discovery.found(fields[1],Candidate(fields[2],it,Link.BLE))
+                    }
                     "failed" -> outgoing?.completeExceptionally(IOException())
                     "incoming", "outgoing" -> {
                         val socket = Socket("127.0.0.1", fields[1].toInt())
                         socket.getOutputStream().write(fields[2].toByteArray())
-                        val pipe = Tcp(socket, Link.RFCOMM)
+                        val pipe = Tcp(socket, if (fields.getOrNull(3) == "le") Link.BLE else Link.RFCOMM)
                         if (fields.first() == "incoming") e.accept(pipe)
                         else if (outgoing?.complete(pipe) != true) pipe.close()
                     }
