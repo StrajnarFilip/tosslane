@@ -19,6 +19,31 @@ jobs:
         run: |
           if (!(Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe")) { choco install innosetup --yes --no-progress }
           ./tools/windows-package.ps1
+      - name: Install, launch and uninstall the packaged application
+        timeout-minutes: 3
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installer = Get-Item dist\TossLane-*-x64.exe
+          $location = Join-Path $env:RUNNER_TEMP 'TossLane'
+          $app = Join-Path $location 'TossLane.exe'
+          $env:TOSSLANE_HOME = Join-Path $env:RUNNER_TEMP 'TossLaneProfile'
+          $env:TOSSLANE_LOOPBACK = '1'
+          $quiet = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART')
+          $setup = Start-Process -FilePath $installer.FullName -ArgumentList ($quiet + @('/DIR="' + $location + '"')) -PassThru -Wait
+          if ($setup.ExitCode -ne 0) { throw "Installation failed with exit code $($setup.ExitCode)" }
+          try {
+            foreach ($file in @('TossLane.exe', 'runtime\bin\server\jvm.dll', 'app\native\LaneBridge.exe')) {
+              if (!(Test-Path (Join-Path $location $file))) { throw "Missing installed file $file" }
+            }
+            $process = Start-Process -FilePath $app -ArgumentList 'list' -PassThru -Wait
+            if ($process.ExitCode -ne 0 -or !(Test-Path (Join-Path $env:TOSSLANE_HOME 'vault.dpapi'))) {
+              throw "The installed launcher did not initialize a Windows profile"
+            }
+          } finally {
+            $remove = Start-Process -FilePath (Join-Path $location 'unins000.exe') -ArgumentList $quiet -PassThru -Wait
+            if ($remove.ExitCode -ne 0 -or (Test-Path $app)) { throw "Uninstall failed" }
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: TossLane-Windows
