@@ -1,18 +1,45 @@
 # TossLane
 
-TossLane is an offline file and clipboard transfer app for two installations. This repository is a development build. The JVM transfer path works between separate processes, across an isolated Debian/Fedora network and with Android over forwarded TCP. A physical Android 17 phone and Fedora 45 exchanged files over Bluetooth LE with phone Wi-Fi off. Reconnecting from Fedora was unreliable. Read [verification and limitations](docs/verification.md) before relying on a specific pairing.
+TossLane shares files and clipboard items between two nearby devices. Use the installed apps or [open the offline web app](https://strajnarfilip.github.io/). This repository is a development build. The JVM transfer path works between separate processes, across an isolated Debian/Fedora network and with Android over forwarded TCP. A physical Android 17 phone and Fedora 45 exchanged files over Bluetooth LE with phone Wi-Fi off. Reconnecting from Fedora was unreliable. Read [verification and limitations](docs/verification.md) before relying on a specific pairing.
 
 ## Exchange something
 
-1. Open TossLane on the receiving device and leave it unlocked. Check the alias and visibility. The ten-minute setting temporarily enables nearby offers.
+1. Open TossLane on the receiving device and leave it unlocked. Check the six-digit number and visibility. The ten-minute setting temporarily enables nearby offers.
 2. On Android, share a file to TossLane. On desktop, drop files or folders into the window or use **Send**. Select **Preview clipboard** to read it deliberately.
-3. Tap supported Android devices together or choose the alias. To pair visually, display **Show QR** on the receiver and scan it on the sender. A desktop can read a QR image. Treat a code as a secret. It expires in two minutes and a new code supersedes it.
+3. Tap supported Android devices together or choose the device number. To pair visually, display **Show QR** on the receiver and scan it on the sender. A desktop can read a QR image. Treat a code as a secret. It expires in two minutes and a new code supersedes it.
 4. With no usable common network, try the nearby list. On compatible devices the app can use Bluetooth or Android Wi-Fi Aware. Another option is **Create a temporary network** on the receiver and scan its new QR code on the sender. Joining may interrupt Wi-Fi and requires OS consent. For an Android Wi-Fi Direct group, prefer DIRECT in Advanced before creating the network.
 5. The receiver can change the destination and turn off **Remember device** before accepting. Previously approved file senders can be set to ask every time. Clipboard items always require an explicit Copy or Save. Received files are never opened by the app.
 
 Desktop shortcuts are Ctrl+O for files, Ctrl+H for history and Ctrl+V for a clipboard preview from Home. Use the three-dot menu to manage trust, clear history and change advanced settings. Login startup is off initially. When a tray is available, closing the window keeps the app running. Use Quit in the tray to stop it.
 
 On interruptions keep the original files. Reopen both apps, release any receiver-side pause, then resume the outgoing entry. A changed source needs **Start over**. This version restarts the entire selection. Cancel on both sides if the other device is offline and cannot receive cancellation.
+
+## Web app
+
+Open [TossLane](https://strajnarfilip.github.io/) once while online. Wait for **Available offline**. Install it from the browser menu or add it to the home screen where supported. **Refresh offline app** checks for a new release and downloads the application files again. An incomplete download leaves the previous offline copy available. Browser storage eviction or clearing site data requires another online visit.
+
+- **Installed app and browser** — Select content on the sender. Press **Pair browser** in the installed app, then **Scan code** in the browser. Allow local network access if prompted. Use the same private network or a hotspot. A QR image also works. Keep the pairing code private. Only share a sender's QR with the intended recipient. Scanning it authorizes access to the selection.
+- **Two browsers** — Choose **Show code** on one, scan it on the second and scan the second device's reply on the first. Private pairing messages can be pasted instead. This uses local WebRTC without a signaling server, STUN or TURN.
+- **Android and Web Bluetooth** — With Nearby devices permission and BLE enabled in the installed Android app, the browser can offer Bluetooth after scanning the code. Choose the advertised device in a compatible browser. This experimental link is limited to 32 KiB and requires a working Android GATT peripheral. It is separate from the native BLE transfer path.
+- **Receiving** — Review the offer and accept. The web app verifies the content before presenting Save or Copy. Multi-file selections and folders download as a ZIP. The browser's download settings control the destination. Do this before closing the page. Clipboard API support varies. Use Text to paste manually if access is denied.
+
+An ordinary website cannot broadcast the app's mDNS or BLE advertisement. The six digits identify a screen and do not authenticate it. Devices running older word-based native builds need an update. Browser connections to installed apps are one-time sessions. They use a private QR code, encrypted messages and explicit approval, with no saved trust, passwords, plaintext mode or cross-restart resume. Keep both screens open. The web selection limit is 256 MiB and 4,096 entries. Directory pickers can omit empty directories. Browser clipboard access may omit local file references. Select those files explicitly. Sending an offer or choosing Copy is always a user action.
+
+### Run and verify the web app
+
+The static source in `pwa/` is the root of [the Pages site](https://github.com/StrajnarFilip/StrajnarFilip.github.io). The original homepage is recoverable in that repository's Git history. The application repository and the deployment repository are separate. Publish only the contents of `pwa/`, including `.nojekyll`, to the site's `master` branch after rebuilding the asset list. The native browser listener permits the published origin and HTTP development origins on localhost or 127.0.0.1 with an explicit port.
+
+```sh
+tools/web-build.py
+python3 -m http.server 8712 --bind 127.0.0.1 --directory pwa
+# In another terminal, with JDK 25 and Node.js 24
+./gradlew -PdesktopOnly :desktop:installDist
+npm install --prefix build/browser-tests playwright@1.62.1
+build/browser-tests/node_modules/.bin/playwright install chromium
+NODE_PATH="$PWD/build/browser-tests/node_modules" WEB_URL=http://127.0.0.1:8712/ node tools/web-test.cjs
+```
+
+Set `CHROME` to an existing compatible executable to skip the browser download. The test runner uses temporary browser profiles and a generated file. It grants local-network permission only in those test profiles. Pinned local browser libraries are jsQR 1.4.0, qrcode-generator 1.4.4, js-sha256 0.11.1, fflate 0.8.2 and DOMPurify 3.3.1. Licenses are in `pwa/vendor/`. There are no CDN or analytics dependencies.
 
 ## Requirements and build
 
@@ -57,14 +84,16 @@ Uninstalling desktop packages leaves user files, settings and pending state in p
 tosslane discover
 tosslane receive
 tosslane receive --once --qr /path/to/new-private-code.png
-tosslane send "Blue Robin 57" ./report.pdf ./photos
-tosslane send "Blue Robin 57" --password ./archive.zip
+tosslane web /path/to/private/fresh.png
+tosslane web /path/to/private/another.png ./report.pdf
+tosslane send 042761 ./report.pdf ./photos
+tosslane send 042761 --password ./archive.zip
 tosslane list
 tosslane resume TRANSFER_ID
 tosslane cancel TRANSFER_ID
 ```
 
-Use the alias from discovery. At the incoming prompt choose y to remember, o for once or n to decline. The optional QR file is for short-lived, physically controlled display. It can contain credentials. Do not upload or log it. The CLI refuses clipboard offers. The GUI and CLI share the same profile and only one engine can use a profile at once. Close the GUI first for CLI commands. An additional desktop shell invocation can forward a file selection to an open window.
+Use the six-digit number from discovery, including any leading zeros. At the incoming prompt choose y to remember, o for once or n to decline. The optional QR file is for short-lived, physically controlled display. It can contain credentials. Do not upload or log it. The CLI refuses clipboard offers. The GUI and CLI share the same profile and only one engine can use a profile at once. Close the GUI first for CLI commands. An additional desktop shell invocation can forward a file selection to an open window.
 
 The default profile is `~/.tosslane`. For isolated processes use separate `TOSSLANE_HOME` directories and optionally `TOSSLANE_DOWNLOADS`. `TOSSLANE_PORT` pins a TCP listener for lab use. `TOSSLANE_LOOPBACK=1` disables network discovery and restricts the listener to loopback for the smoke tests.
 

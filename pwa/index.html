@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#006757">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; object-src 'none'; frame-src 'none'; img-src 'self' blob: data:; media-src blob: 'self'; connect-src 'self' http:; style-src 'self'; base-uri 'none'; form-action 'none'">
+<title>TossLane · Nearby sharing</title>
+<link rel="manifest" href="./manifest.webmanifest">
+<link rel="icon" href="./icon.svg">
+<link rel="apple-touch-icon" href="./icon-192.png">
+<link rel="stylesheet" href="./app.css">
+<script defer src="./vendor/qrcode.js"></script>
+<script defer src="./vendor/jsQR.js"></script>
+<script defer src="./vendor/sha256.min.js"></script>
+<script defer src="./vendor/fflate.js"></script>
+<script defer src="./vendor/purify.min.js"></script>
+<script type="module" src="./app.js"></script>
+</head>
+<body>
+<header><div class="wrap bar">
+  <div class="brand"><img src="./icon.svg" alt="">TossLane</div>
+  <div class="actions"><button id="install" class="subtle" hidden data-icon="install">Install</button>
+    <button id="update" class="outline" data-icon="refresh">Refresh offline app</button>
+    <button class="icon" id="help" aria-label="Help" title="How to connect" data-icon="help"></button></div>
+</div></header>
+<main class="wrap">
+  <div class="strip"><span id="offline" role="status">Preparing offline copy…</span><span id="version"></span></div>
+  <div id="notice" role="status" hidden><span></span><button id="dismiss" class="icon" aria-label="Dismiss" data-icon="x"></button></div>
+  <div class="grid">
+    <section class="device">
+      <div class="number"><div class="eyebrow"><i></i>Your device</div>
+        <strong id="number" dir="ltr">000000</strong>
+        <div id="numberDetail">Temporary device number</div></div>
+      <svg class="radar" viewBox="0 0 250 250" aria-hidden="true"><g fill="none" stroke="#27856d" stroke-opacity=".27"><circle cx="125" cy="125" r="122"/><circle cx="125" cy="125" r="96" stroke-dasharray="3 6"/><circle cx="125" cy="125" r="71"/></g><circle fill="#f5904e" cx="192" cy="56" r="7"/><circle fill="#179778" cx="57" cy="148" r="6"/><circle fill="#006757" cx="125" cy="125" r="48"/><g transform="translate(98 96) scale(.115)"><path fill="#96f8d0" d="M12 182 488 24 160 302Z"/><path fill="#4eb69d" d="M160 302 488 24 192 462Z"/><path fill="white" d="M214 321 488 24 371 474Z"/></g></svg>
+    </section>
+    <section class="panel selection" id="select">
+      <div class="line"><h1>Send something</h1><button id="clear" hidden class="subtle" data-icon="x">Clear</button></div>
+      <button id="drop" class="drop"><span class="folder" data-icon="folder"></span>
+        <b id="dropTitle">Choose files or drop them here</b><span id="dropNote">Photos, videos, documents and more</span></button>
+      <div id="preview" hidden></div>
+      <div class="buttons"><button id="folder" class="outline" data-icon="dir">Folder</button><button id="clipboard" class="outline" data-icon="clip">Clipboard</button><button id="text" class="outline" data-icon="text">Text</button></div>
+      <input type="file" id="files" multiple hidden><input type="file" id="tree" webkitdirectory multiple hidden>
+    </section>
+    <section class="panel connect">
+      <div class="line"><h2 id="connectTitle">Connect a device</h2><button id="disconnect" class="subtle" hidden>Disconnect</button></div>
+      <p id="hint">Choose <b>Pair browser</b> in the installed app, then scan its code here. For two browsers, choose <b>Show code</b> on one.</p>
+      <div class="buttons" id="pairActions"><button id="scan" class="primary" data-icon="scan">Scan code</button><button id="show" class="outline" data-icon="qr">Show code</button></div>
+      <button id="send" class="primary wide" hidden data-icon="send">Send selection</button>
+      <button id="paste" class="subtle" data-icon="key">Enter a pairing message</button>
+    </section>
+  </div>
+  <section id="transfer" class="panel lower" hidden>
+    <div class="line"><h2 id="phase">Preparing</h2><button class="subtle" id="cancel">Cancel</button></div>
+    <progress id="progress" max="1" value="0"></progress><div class="line"><span id="stats"></span><button id="pause" class="outline">Pause</button></div>
+  </section>
+  <section id="inbox" class="panel lower" hidden>
+    <div class="line"><h2>Received</h2><button id="remove" class="subtle">Dismiss</button></div>
+    <p id="result"></p><div id="downloads"></div><div class="buttons"><button class="primary" id="save" data-icon="save">Save</button><button class="outline" id="copy" data-icon="clip">Copy</button></div>
+  </section>
+  <footer><span data-icon="shield">Encrypted device to device</span><span>No account or cloud storage</span></footer>
+</main>
+<dialog id="modal" aria-labelledby="heading"><div class="line"><h2 id="heading"></h2><button id="close" class="icon" data-icon="x" aria-label="Close"></button></div><div id="content"></div></dialog>
+<noscript>Enable JavaScript to use TossLane.</noscript>
+</body></html>

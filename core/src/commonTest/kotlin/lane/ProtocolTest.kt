@@ -6,6 +6,15 @@ class ProtocolTest {
     private val empty = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
     private val id = "0".repeat(32)
     private fun file(path: String) = Entry(path, sha256 = empty)
+    @Test fun deviceNumbers() {
+        assertEquals("000042", aliasOf("544f535300000000002a123456780000"))
+        assertEquals("000000", aliasOf("544f53530000000f4240123456780000"))
+        assertEquals("002342", numericLabel("002342"))
+        assertTrue(deviceNumber.matches(numericLabel("Old device")))
+        listOf("12345", "1234567", "１２３４５６", "123 456", "Green Jay 38").forEach {
+            assertFalse(deviceNumber.matches(it))
+        }
+    }
     @Test fun hostileNames() {
         listOf("", "/", "a/..", ".", "../foo", "/abs", "C:/escape", "a\\b", "x:fork", "a//b",
             "a\u0000", "NUL", "cOm1.txt", "CON .txt", "Lpt²", "trailing.", "trailing ", "m\u202eoc").

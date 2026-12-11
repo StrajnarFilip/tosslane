@@ -90,6 +90,7 @@ fun LaneScreen(host: Surface) {
     val pending by e.pending.collectAsState()
     val note by host.note.collectAsState()
     val ticket by host.ticket.collectAsState()
+    val browser by e.browserCode.collectAsState()
     val consent by host.consent.collectAsState()
     var menu by remember { mutableStateOf(false) }
     var visibleMenu by remember { mutableStateOf(false) }
@@ -173,7 +174,7 @@ fun LaneScreen(host: Surface) {
                                 (status.eta?.let { "  •  " + it + "s left" } ?: ""))
                         }
                         if (status.active) Row {
-                            if (status.phase == Phase.TRANSFERRING) TextButton({ e.pause() }) { Text("Pause") }
+                            if (status.phase == Phase.TRANSFERRING && status.id.isNotEmpty()) TextButton({ e.pause() }) { Text("Pause") }
                             TextButton({ e.cancel() }) { Text("Cancel") }
                         } else TextButton({ e.status.value = Status() }) { Text("Dismiss") }
                     }
@@ -224,6 +225,14 @@ fun LaneScreen(host: Surface) {
                             TextButton({ host.showCode() }) { Text("Show QR") }
                             TextButton({ host.scan() }) { Text(host.scanLabel) }
                         }
+                        if (!status.active) OutlinedButton({
+                            if (host.password.value.isNotEmpty() || host.clear.value) {
+                                host.note.value = "Browser pairing requires encrypted mode with transfer password off."
+                            } else if (e.browser(selected) != null) {
+                                host.selection.value = null
+                                host.recipient.value = null
+                            }
+                        }, Modifier.fillMaxWidth()) { Text("Pair browser") }
                         if (host.canHost) OutlinedButton({ host.host() }, Modifier.fillMaxWidth()) { Text("Create a temporary network") }
                     }
                     Label((if (prefs.internet.enabled) "Internet assistance allowed  •  " else "Local only  •  ") + if (host.clear.collectAsState().value || plainActive) "File contents exposed" else "Encrypted transfers")
@@ -272,6 +281,20 @@ fun LaneScreen(host: Surface) {
                 text = { Text(message) }, confirmButton = { Button({ host.consent.value = null; action() }) { Text("Continue") } },
                 dismissButton = { TextButton({ host.consent.value = null }) { Text("Cancel") } })
         }
+        browser?.let { code ->
+            AlertDialog({ e.cancel() }, title = { Title("Pair browser • " + code.number) },
+                text = { Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Label("Open TossLane in the browser and choose Scan code. Keep this one-time code private.")
+                    val matrix = remember(code) { QRCodeWriter().encode(codec.encodeToString(BrowserCode.serializer(),code), BarcodeFormat.QR_CODE, 1, 1) }
+                    Canvas(Modifier.fillMaxWidth().aspectRatio(1f).background(Color.White)) {
+                        val u = size.width / matrix.width
+                        for (y in 0 until matrix.height) for (x in 0 until matrix.width) if (matrix[x,y])
+                            drawRect(Color.Black, Offset(x*u,y*u), Size(u+.3f,u+.3f))
+                    }
+                    Label("One transfer • " + ((code.expires - time) / 1000).coerceAtLeast(0) + "s")
+                    if (code.ble.isNotBlank()) Label("Bluetooth available for small items up to 32 KB.")
+                } }, confirmButton = { TextButton({ e.cancel() }) { Text("Cancel") } })
+        }
         ticket?.let { t ->
             AlertDialog({ host.ticket.value = null }, title = { Title("Pair with " + aliasOf(t.id)) },
                 text = { Column {
@@ -307,7 +330,7 @@ fun LaneScreen(host: Surface) {
                     Label("Save to " + host.destination)
                     TextButton(host::chooseDestination) { Text("Change folder") }
                 } else Label("Private inbox • Copy or save after receiving")
-                if (!o.trusted) Toggle("Remember device", rememberPair) { rememberPair = it }
+                if (!o.trusted && !o.browser) Toggle("Remember device", rememberPair) { rememberPair = it }
                 if (o.plain) Toggle("Expose file contents on this network", plain) { plain = it }
             }
         }

@@ -89,13 +89,16 @@ class Store(val home: File, provider: KeyProvider = FileKey) : Closeable {
         cipher.updateAAD(name.toByteArray())
         return cipher.doFinal(data, 12, data.size - 12).decodeToString()
     }
-    fun settings(): Settings = read("settings")?.let { codec.decodeFromString(it) } ?: Settings()
+    fun settings(): Settings {
+        val original = read("settings")?.let { codec.decodeFromString<Settings>(it) } ?: return Settings()
+        return original.copy(pairs = original.pairs.map { it.copy(alias = numericLabel(it.alias)) })
+    }
     fun save(s: Settings) = write("settings", codec.encodeToString(s))
     fun jobs(): List<JobData> = home.listFiles().orEmpty().filter { it.name.matches(Regex("job-[a-f0-9]{32}.bin")) }
         .mapNotNull { job(it.nameWithoutExtension.removePrefix("job-")) }
     fun job(id: String): JobData? {
         require(idPattern.matches(id))
-        return read("job-$id")?.let { codec.decodeFromString(it) }
+        return read("job-$id")?.let { codec.decodeFromString<JobData>(it) }?.let { it.copy(alias = numericLabel(it.alias)) }
     }
     fun save(j: JobData) = write("job-" + j.id, codec.encodeToString(j))
     fun ranges(id: String, bits: java.util.BitSet) = durable(File(home, "ack-$id"), bits.toByteArray())
@@ -104,7 +107,8 @@ class Store(val home: File, provider: KeyProvider = FileKey) : Closeable {
         File(home, "ack-" + j.id).delete()
     }
     fun receipts(): List<Receipt> = read("receipts")?.let { codec.decodeFromString(it) } ?: emptyList()
-    fun history(): List<Past> = read("history")?.let { codec.decodeFromString(it) } ?: emptyList()
+    fun history(): List<Past> = read("history")?.let { codec.decodeFromString<List<Past>>(it) }
+        ?.map { it.copy(alias = numericLabel(it.alias)) } ?: emptyList()
     fun clear() = write("history", "[]")
     @Synchronized fun finish(j: JobData, names: List<String>) {
         if (!j.sending) {

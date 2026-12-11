@@ -8,7 +8,7 @@ transfer() {
   local worker=$!
   sleep 3
   local alias
-  alias=$(podman exec "$rx" awk '/Listening/{ print $2,$3,$4 }' /tmp/offer)
+  alias=$(podman exec "$rx" awk '/Listening/{ print $2 }' /tmp/offer)
   echo "$tx -> $rx ($alias)"
   test -n "$alias"
   podman exec "$tx" timeout 55 tosslane send "$alias" /tmp/packet.bin

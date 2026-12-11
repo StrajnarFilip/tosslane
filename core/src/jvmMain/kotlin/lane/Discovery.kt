@@ -10,12 +10,6 @@ import java.util.concurrent.ConcurrentHashMap
 import javax.jmdns.*
 
 fun now() = System.currentTimeMillis()
-fun aliasOf(id: String): String {
-    val colors = listOf("Amber", "Blue", "Coral", "Green", "Silver", "Red", "Jade", "Gold")
-    val birds = listOf("Kite", "Finch", "Swift", "Owl", "Heron", "Robin", "Tern", "Jay")
-    val n = id.drop(8).take(6).toInt(16)
-    return colors[n % 8] + " " + birds[n / 8 % 8] + " " + (10 + n / 64 % 90)
-}
 fun addresses(): List<InetAddress> = runCatching {
     NetworkInterface.getNetworkInterfaces().toList().filter { it.isUp && !it.isLoopback && !it.isPointToPoint }
         .flatMap { it.inetAddresses.toList() }.filter { !it.isAnyLocalAddress && !it.isMulticastAddress }

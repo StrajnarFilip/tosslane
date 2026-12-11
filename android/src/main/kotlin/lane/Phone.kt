@@ -130,6 +130,7 @@ class Phone(val app: PhoneApp, engine: Engine) : Surface(engine) {
         }
         engine.dial = links::dial
         engine.ice = PhoneIce(app)
+        engine.webBluetooth = { BrowserGatt(this,it).start() }
         engine.scope.launch {
             engine.status.map { it.id.takeIf { id -> it.phase == Phase.PAUSED && idPattern.matches(id) } }
                 .distinctUntilChanged().collect { app.pausedNotification(it) }

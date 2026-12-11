@@ -15,7 +15,7 @@ data class Approval(val accept: Boolean, val remember: Boolean = false, val dest
 data class Offer(val alias: String, val manifest: Manifest, val trusted: Boolean,
                  val password: Boolean, val plain: Boolean, val authenticated: Boolean,
                  val remember: Boolean, val destination: String,
-                 val reply: CompletableDeferred<Approval> = CompletableDeferred())
+                 val reply: CompletableDeferred<Approval> = CompletableDeferred(), val browser: Boolean = false)
 data class Payload(val files: List<File>, val kind: Content = Content.FILES, val preview: String = "")
 class Stopped(val cancel: Boolean) : IOException()
 class WrongPeer : IOException()
@@ -30,6 +30,9 @@ class Engine(val store: Store, val defaultFolder: File, port: Int = 0, discover:
     val settings = MutableStateFlow(store.settings())
     val status = MutableStateFlow(Status())
     val offer = MutableStateFlow<Offer?>(null)
+    val browserCode = MutableStateFlow<BrowserCode?>(null)
+    var webBluetooth: ((BrowserLink) -> Pair<String,Closeable>?)? = null
+    @Volatile private var web: BrowserLink? = null
     val plainActive = MutableStateFlow(false)
     val incoming = MutableStateFlow<Payload?>(null)
     val pending = MutableStateFlow(store.jobs())
@@ -78,6 +81,11 @@ class Engine(val store: Store, val defaultFolder: File, port: Int = 0, discover:
         val s = update(settings.value)
         store.save(s)
         settings.value = s
+    }
+    private fun updateLabel(pair: Trust?, number: String) {
+        if (pair != null && pair.alias != number) configure { s ->
+            s.copy(pairs = s.pairs.map { if (it.secret == pair.secret) it.copy(alias = number) else it })
+        }
     }
     private fun remember(name: String, key: String) {
         if (key.isEmpty()) return
@@ -146,6 +154,34 @@ class Engine(val store: Store, val defaultFolder: File, port: Int = 0, discover:
         scope.launch {
             delay(3000)
             if (active === pipe && stop == code) runCatching { pipe.close() }
+        }
+    }
+    fun browser(payload: Payload? = null, localTest: Boolean = false) = runLocked {
+        status.value = Status(Phase.WAITING,"Waiting for browser")
+        val link = BrowserLink(scope,alias,Link.IP in settings.value.enabled,localTest)
+        web = link
+        val radio = if (Link.BLE in settings.value.enabled) runCatching { webBluetooth?.invoke(link) }.getOrNull() else null
+        try {
+            val code = link.code(radio?.first.orEmpty())
+            if (code.ips.isEmpty() && radio == null)
+                throw Declined("Connect to a local network or enable Bluetooth and try again.")
+            browserCode.value = code
+            webTransfer(link,payload,::checkStop,::ask)
+        } catch (ex: Exception) {
+            link.reply(WebMessage("error",error=when(ex) {
+                is Declined, is Space -> ex.message.orEmpty()
+                is Stopped -> "Transfer stopped."
+                else -> "Transfer could not be verified. Pair again."
+            }))
+            throw ex
+        } finally {
+            browserCode.value = null
+            web = null
+            link.close()
+            if (radio != null) scope.launch {
+                if (link.bluetooth) delay(5000)
+                runCatching { radio.second.close() }
+            }
         }
     }
     fun pause() = signal(PAUSE)
@@ -246,6 +282,7 @@ class Engine(val store: Store, val defaultFolder: File, port: Int = 0, discover:
             val expected = proof(p.secret, "hello/" + c.binding)
             hello.proofs.any { matches(it, expected) }
         }
+        if (!j.authorized) updateLabel(pair, hello.alias)
         val auth = if (j.authorized) j.secret else pair?.secret
         val tag = auth?.let { proof(it, "send/" + c.binding + j.id + cancel) }.orEmpty()
         c.send(Request(j.id, alias, tag, j.authorized, j.password, j.plain, cancel))
@@ -406,7 +443,7 @@ class Engine(val store: Store, val defaultFolder: File, port: Int = 0, discover:
         val id = discovery.id.value
         c.send(Hello(id, aliasOf(id), s.pairs.map { proof(it.secret, "hello/" + c.binding) }))
         val req = c.receive<Request>()
-        require(idPattern.matches(req.id) && req.alias.matches(Regex("[A-Za-z ]{3,25}[0-9]{2}")))
+        require(idPattern.matches(req.id) && deviceNumber.matches(req.alias))
         fun valid(key: String) = matches(req.proof, proof(key, "send/" + c.binding + req.id + req.cancel))
         val old = store.job(req.id)
         if (req.resume) {
@@ -429,7 +466,8 @@ class Engine(val store: Store, val defaultFolder: File, port: Int = 0, discover:
                 c.send(Decision("deny")); return@runLocked
             }
             c.send(Decision("offer"))
-            val sender = pair?.alias ?: req.alias
+            val sender = req.alias
+            updateLabel(pair, sender)
             status.value = Status(Phase.WAITING, "Offer from $sender", id = req.id)
             var answer: Approval? = null
             if (req.password) {
@@ -543,6 +581,7 @@ class Engine(val store: Store, val defaultFolder: File, port: Int = 0, discover:
 
     override fun close() {
         open = false
+        web?.close()
         server.close()
         offer.value?.reply?.complete(Approval(false))
         runCatching { active?.close() }

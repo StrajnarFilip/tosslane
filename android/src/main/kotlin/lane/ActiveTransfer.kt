@@ -73,7 +73,7 @@ class ActiveTransfer : Service() {
             }
             if (s.phase == Phase.TRANSFERRING) {
                 b.setProgress(100,(s.done * 100 / s.total.coerceAtLeast(1)).toInt(),false)
-                control("Pause")
+                if (s.id.isNotEmpty()) control("Pause")
             }
             if (s.active) control("Cancel")
             return b.build()

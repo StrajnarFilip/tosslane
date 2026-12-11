@@ -14,6 +14,16 @@ private val reserved = Regex("""(?i)(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²�
 val digestPattern = Regex("[0-9a-f]{64}")
 val idPattern = Regex("[0-9a-f]{32}")
 
+val deviceNumber = Regex("[0-9]{6}")
+fun aliasOf(id: String): String {
+    require(idPattern.matches(id))
+    return (id.substring(8, 20).toLong(16) % 1_000_000L).toString().padStart(6, '0')
+}
+
+// Old labels are only display metadata. Keep the credential and per-peer policy intact.
+fun numericLabel(value: String): String = if (deviceNumber.matches(value)) value else
+    (value.hashCode().toUInt() % 1_000_000u).toString().padStart(6, '0')
+
 fun safePath(path: String): String {
     require(path.length in 1..2048)
     val parts = path.split('/')
