@@ -16,7 +16,7 @@ class IceTest {
             username=System.getenv("TL_TEST_USER"),credential=System.getenv("TL_TEST_PASSWORD")))
     }
     private fun roundTrip(link: Link, policy: Internet) = runBlocking {
-        val root = Files.createTempDirectory("tlrtc").toFile()
+        val root = Files.createTempDirectory("tlrtc").toFile().canonicalFile
         val folder = File(root,"received")
         fun engine(name: String) = Engine(Store(File(root,name)),folder,discover=false, bind=InetAddress.getLoopbackAddress()).also { engine ->
             engine.ice = DesktopIce()

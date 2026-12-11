@@ -12,7 +12,7 @@ import kotlinx.coroutines.flow.*
 
 class ClipboardTest {
     @Test fun copyOnlyOnAction() = runBlocking {
-        val root = Files.createTempDirectory("clipboard").toFile()
+        val root = Files.createTempDirectory("clipboard").toFile().canonicalFile
         fun node(name: String) = Engine(Store(File(root,name)),File(root,"out"),discover=false,bind=InetAddress.getByName("127.0.0.1"))
         try {
             node("a").use { a -> node("b").use { b ->

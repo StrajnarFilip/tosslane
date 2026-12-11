@@ -29,3 +29,7 @@ tasks.register<Sync>("installDist") {
         eachFile { name = file.parentFile.parentFile.parentFile.parentFile.name + "-" + name }
     }
 }
+
+tasks.withType<Test>().configureEach {
+    testLogging.exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+}
