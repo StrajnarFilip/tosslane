@@ -49,8 +49,9 @@ tools/restart-test.py --large
 tools/test-turn
 tools/linux-packages
 tools/windows-cross
-apksigner verify --verbose dist/TossLane-0.1.0-debug.apk
-aapt dump badging dist/TossLane-0.1.0-debug.apk
+# On the signed release package, after the steps in signing.md
+apksigner verify --verbose dist/TossLane-0.0.1.apk
+aapt dump badging dist/TossLane-0.0.1.apk
 (cd dist && sha256sum -c SHA256SUMS)
 ```
 

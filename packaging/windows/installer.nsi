@@ -1,7 +1,13 @@
 Unicode True
 RequestExecutionLevel user
 Name "TossLane"
-OutFile "../../dist/TossLane-0.1.0-x64.exe"
+VIProductVersion "0.0.1.0"
+VIAddVersionKey "ProductName" "TossLane"
+VIAddVersionKey "ProductVersion" "0.0.1"
+VIAddVersionKey "FileVersion" "0.0.1"
+VIAddVersionKey "FileDescription" "TossLane installer"
+VIAddVersionKey "LegalCopyright" "TossLane contributors"
+OutFile "../../dist/TossLane-0.0.1-x64.exe"
 InstallDir "$LocalAppData\Programs\TossLane"
 SetCompressor zlib
 !include "x64.nsh"
@@ -29,7 +35,7 @@ Section
     WriteRegStr HKCU "Software\Classes\Directory\shell\TossLane" "" "Send with TossLane"
     WriteRegStr HKCU "Software\Classes\Directory\shell\TossLane\command" "" '"$INSTDIR\TossLane.exe" --send "%1"'
     WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\TossLane" "DisplayName" "TossLane"
-    WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\TossLane" "DisplayVersion" "0.1.0"
+    WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\TossLane" "DisplayVersion" "0.0.1"
     WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\TossLane" "UninstallString" '"$INSTDIR\Uninstall.exe"'
 SectionEnd
 Section "Uninstall"

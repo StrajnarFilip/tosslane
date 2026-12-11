@@ -1,7 +1,7 @@
 name: tosslane
 arch: amd64
 platform: linux
-version: 0.1.0
+version: 0.0.1
 maintainer: TossLane contributors
 description: Offline file and clipboard sharing with a bundled Java runtime
 homepage: https://github.com/StrajnarFilip/tosslane

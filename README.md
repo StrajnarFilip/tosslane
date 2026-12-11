@@ -1,6 +1,6 @@
 # TossLane
 
-TossLane shares files and clipboard items between two nearby devices. Use the installed apps or [open the offline web app](https://strajnarfilip.github.io/). This repository is a development build. The JVM transfer path works between separate processes, across an isolated Debian/Fedora network and with Android over forwarded TCP. A physical Android 17 phone and Fedora 45 exchanged files over Bluetooth LE with phone Wi-Fi off. Reconnecting from Fedora was unreliable. Read [verification and limitations](docs/verification.md) before relying on a specific pairing.
+TossLane shares files and clipboard items between two nearby devices. [Download TossLane 0.0.1](https://github.com/StrajnarFilip/tosslane/releases/tag/v0.0.1) for Android, Windows, Debian or Fedora, or [open the offline web app](https://strajnarfilip.github.io/). This first release is intended for early testing. The JVM transfer path works between separate processes, across an isolated Debian/Fedora network and with Android over forwarded TCP. A physical Android 17 phone and Fedora 45 exchanged files over Bluetooth LE with phone Wi-Fi off. Reconnecting from Fedora was unreliable. Read [verification and limitations](docs/verification.md) before relying on a specific pairing.
 
 ## Exchange something
 
@@ -63,18 +63,20 @@ The APK is under `android/build/outputs/apk/debug/`. Android Studio can run the 
 
 ## Packages
 
+The [GitHub release](https://github.com/StrajnarFilip/tosslane/releases/tag/v0.0.1) includes a release-signed Android APK, a Windows x64 installer, Linux x86-64 packages and SHA-256 checksums. See [signing and certificate details](docs/signing.md). The Android debug and release signing identities differ. Back up any app-private files before switching builds. The desktop installers are unsigned.
+
 The scripts assemble installable packages in `dist/`. Build products, local SDKs, signing material and user data are excluded from Git. Rebuilding from pinned inputs is supported. Archive timestamps, generated installers and debug signatures can differ.
 
 | Platform | Build on host | Install and run | Uninstall |
 | --- | --- | --- | --- |
-| Android | `./gradlew :android:assembleDebug` | `adb install -r android/build/outputs/apk/debug/android-debug.apk`, then `adb shell am start -n app.tosslane/lane.MainActivity` | `adb uninstall app.tosslane` |
-| Debian | On x64 Linux run `tools/linux-packages` | `sudo apt install ./dist/tosslane_0.1.0_amd64.deb`, then `tosslane` | `sudo apt remove tosslane` |
-| Fedora | Same Linux command | `sudo dnf install ./dist/tosslane-0.1.0-1.x86_64.rpm`, then `tosslane` | `sudo dnf remove tosslane` |
-| Windows | On Windows run `./tools/windows-package.ps1` with PowerShell, Inno Setup 6, JDK 25 and .NET SDK 10.0.405 | Run `TossLane-0.1.0-x64.exe`, then launch TossLane from Start | Use Installed apps → TossLane → Uninstall |
+| Android | `./gradlew :android:assembleRelease` and [sign the APK](docs/signing.md) | `adb install -r dist/TossLane-0.0.1.apk`, then `adb shell am start -n app.tosslane/lane.MainActivity` | `adb uninstall app.tosslane` |
+| Debian | On x64 Linux run `tools/linux-packages` | `sudo apt install ./dist/tosslane_0.0.1_amd64.deb`, then `tosslane` | `sudo apt remove tosslane` |
+| Fedora | Same Linux command | `sudo dnf install ./dist/tosslane-0.0.1-1.x86_64.rpm`, then `tosslane` | `sudo dnf remove tosslane` |
+| Windows | On Windows run `./tools/windows-package.ps1` with PowerShell, Inno Setup 6, JDK 25 and .NET SDK 10.0.405 | Run `TossLane-0.0.1-x64.exe`, then launch TossLane from Start | Use Installed apps → TossLane → Uninstall |
 
 The Linux script needs Bash, Python 3, curl, tar, sha256sum and jlink. It verifies a pinned nFPM download. Both packages include a Java runtime, the desktop libraries, a launcher, a desktop entry and Thunar Send To integration. For Bluetooth install BlueZ, Python 3 D-Bus and the GLib bindings, including recommended packages. BLE file transfer on Linux also needs an adapter with LE credit-based channels and system Python 3.14+ for [LE socket addressing](https://docs.python.org/3.15/library/socket.html#socket-families). On older Python versions the helper can still discover BLE advertisements and use RFCOMM where available. NetworkManager with nmcli is used for temporary Wi-Fi. The installer does not change firewall policy. Permit the application on the intended private network, including multicast DNS and the application listener, if discovery or transfers are blocked.
 
-The included Windows EXE uses the alternate Linux cross-build, `tools/windows-cross`. It needs the same JDK, .NET SDK 10.0.405, curl, unzip, Python 3 and makensis with its Unicode stubs and includes. It verifies the Windows Temurin JRE and WebRTC JNI jar checksums, publishes a self-contained win-x64 helper and embeds them using NSIS. The installer bootstrap is a 32-bit Windows executable that checks for x64 and launches a 64-bit JVM. The Windows-host workflow uses jpackage and Inno Setup instead. The builds share code and have separate packaging paths.
+The alternate Linux cross-build is `tools/windows-cross`. It needs the same JDK, .NET SDK 10.0.405, curl, unzip, Python 3 and makensis with its Unicode stubs and includes. It verifies the Windows Temurin JRE and WebRTC JNI jar checksums, publishes a self-contained win-x64 helper and embeds them using NSIS. The installer bootstrap is a 32-bit Windows executable that checks for x64 and launches a 64-bit JVM. The Windows-host workflow uses jpackage and Inno Setup instead. The builds share code and have separate packaging paths.
 
 Uninstalling desktop packages leaves user files, settings and pending state in place. Android removes app-private files on uninstall, including app-specific Downloads on API 26–28. Use a shared destination before uninstalling Android. The default on API 29+ is Downloads/TossLane through MediaStore. A Storage Access Framework directory can be selected instead.
 

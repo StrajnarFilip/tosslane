@@ -1,14 +1,14 @@
 [Setup]
 AppId=TossLane
 AppName=TossLane
-AppVersion=0.1.0
+AppVersion=0.0.1
 DefaultDirName={localappdata}\Programs\TossLane
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
 OutputDir=..\..\dist
-OutputBaseFilename=TossLane-0.1.0-x64
+OutputBaseFilename=TossLane-0.0.1-x64
 Compression=lzma2
 SolidCompression=yes
 UninstallDisplayIcon={app}\TossLane.exe
